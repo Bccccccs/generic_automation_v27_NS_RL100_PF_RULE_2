@@ -1,6 +1,6 @@
 # 命令参考
 
-所有命令在仓库根目录执行。统一入口 `python scripts/workflow.py <子命令> [选项]`，子命令必须写在选项前；
+一般命令在仓库根目录执行；后台启动固定在 Case 目录用源码绝对路径执行（第 4 节）。统一入口 `python scripts/workflow.py <子命令> [选项]`，子命令必须写在选项前；
 `python scripts/workflow.py <子命令> --help` 显示完整参数（以 `--help` 为准，本文只列常用项）。
 
 | 子命令 | 作用 | 实现 |
@@ -9,6 +9,7 @@
 | `ccm` | 生成宏、启动 STAR（CPU/GPU）、自动整理 | `flow_control/cli/run_starccm.py` → `adapters/starccm_runner.py` |
 | `ccm-status` | Slurm、MPI、步数和错误状态（会回写清单） | `flow_control/cli/ccm_status.py` |
 | `ccm-monitor` | 每秒只读刷新步速、进度、ETA、本机进程 | `flow_control/cli/ccm_monitor.py` |
+| `ccm-qualify` | 自动探测机器并继承已核验模板，生成资格文件 | `flow_control/cli/ccm_qualify.py` |
 | `organize` | STAR 输出 → 标准 Case | `flow_control/cli/organize_outputs.py` |
 | `check` | 质量检查 + 诊断 PNG → `quality_report.json` | `flow_control/cli/check_case.py` |
 | `figures` | 5 张 SVG 汇总图（默认从 manifest 的 0.5 s 剔除点开始） | `flow_control/cli/generate_figures.py` |
@@ -64,18 +65,71 @@ python scripts/workflow.py ccm \
 `--mpi-env NAME=VALUE`、`--no-save-result-sim`、`--non-strict-boundaries`（缺喷口边界时跳过，正式算例不要用）。
 `--scheduler slurm` 只读取已有分配并生成 hostfile，不会替你申请资源。GPU 细节见 [`GPU.md`](GPU.md)。
 
-## 4. 状态与监控
+## 4. 固定后台启动与监控
+
+工作站和租用容器的真实长作业统一使用 **nohup + Python -u**。所有 STAR 启动仍走 `workflow.py ccm`。
+`ccm-monitor` 固定显式传 `--out`，不自动选择最新目录；监控 Ctrl+C 只退出监控。
+
+### 4.1 每个 Case 固定保存的文件
+
+| 文件 | 作用 |
+|---|---|
+| `command_context.env` | Bash 路径与 COMMON 参数；只存本算例所需配置，不导出完整环境或许可证内容 |
+| `COMMANDS.md` | 本算例可直接复制的准备、后台启动、监控、状态和日志命令 |
+| `launcher.pid` | 后台 Python workflow 启动器 PID，启动后写入 |
+| `run_console.log` | 后台 Python/预检/异常控制台 |
+| `raw_star/starccm_flow_control.log` | STAR 真正启动后才可能产生的求解日志 |
+
+准备 Case 时按照 `AGENTS.md` 5.4 写上下文，并把下面固定命令及上下文的实际绝对路径写入 Case 的 `COMMANDS.md`。
+新终端进入该 Case 后执行 `. ./command_context.env`，再按本机原有方式加载 STAR 环境（Pro6000 为 `. ~/.config/starccm/env.sh`）。
+`REPO`、`CASE`、`CCM_PYTHON` 和 Bash 数组 `COMMON` 均来自该上下文，不依赖当前终端是否激活了相同 Python。
+
+### 4.2 后台启动（真实求解）
+
+本段会启动真实求解，执行前确认所需卡空闲并已完成资格、动作表和 dry-run。使用 Bash：
 
 ```bash
-python scripts/workflow.py ccm-monitor [--out <case_dir>] [--pid <PID>] [--once] [--interval 1]
-python scripts/workflow.py ccm-status --out <case_dir>/raw_star [--tail 2]
-tail -f <case_dir>/raw_star/starccm_flow_control.log
-squeue -u $USER
-sacct -j <JobID> --format=JobID,State,ExitCode,Elapsed,MaxRSS,AllocTRES%80
+cd "$CASE"
+if [ ! -f "$CASE/input/actuation_schedule.csv" ] || [ ! -f "$CASE/dry_run/starccm_runtime_plan.json" ]; then
+  printf '请先完成动作表与 dry-run，当前未启动。\n'
+elif [ -e "$CASE/launcher.pid" ] || [ -e "$CASE/run_console.log" ] || [ -e "$CASE/raw_star" ]; then
+  printf '此算例已有启动记录或求解目录；请新建算例，当前未启动。\n'
+else
+  nohup "$CCM_PYTHON" -u "$REPO/scripts/workflow.py" ccm "${COMMON[@]}" \
+    --out "$CASE/raw_star" --execution-mode run \
+    < /dev/null > "$CASE/run_console.log" 2>&1 &
+  printf '%s\n' "$!" > "$CASE/launcher.pid"
+  printf '后台启动请求已发出，PID=%s；请检查日志确认预检和求解状态。\n' "$(cat "$CASE/launcher.pid")"
+fi
 ```
 
-`ccm-monitor` 不加 `--out` 时自动选择 `runs/` 下日志最近更新的目录（首行显示，注意核对）；只看本机进程，
-CPU% 为 `ps` 生存期平均；剩余时间用清单里的 `total_steps`。它不修改任何文件，`Ctrl+C` 只退出监控。
+后台启动请求/PID 不代表预检通过、GPU执行确认或求解完成。旧 PID、日志或 raw_star 目录存在时改用新 Case；不删旧证据重试。
+SSH 断开后 nohup 进程通常继续运行；服务器停止、调度分配结束或门户作业关闭仍会终止作业。
+
+### 4.3 实时监控与状态快照（只读）
+
+```bash
+COLUMNS=4096 "$CCM_PYTHON" "$REPO/scripts/workflow.py" ccm-monitor --out "$CASE" --interval 1
+COLUMNS=4096 "$CCM_PYTHON" "$REPO/scripts/workflow.py" ccm-monitor --out "$CASE" --once
+```
+
+`COLUMNS=4096` 减少 Linux ps 长命令截断造成的路径匹配失败。只看本机进程，CPU% 为 ps 生存期平均；
+速度和 ETA 需要新增 CSV 采样。若需明确某个仍存活的启动 PID，可核对 launcher.pid 后使用 `--pid`；PID 会复用，旧 PID 不能作为独立身份依据。
+
+### 4.4 固定日志与进程命令
+
+```bash
+tail -n 40 -f "$CASE/run_console.log"
+tail -n 40 -f "$CASE/raw_star/starccm_flow_control.log"
+ps -p "$(cat "$CASE/launcher.pid")" -o pid=,ppid=,etime=,stat=,comm=
+"$CCM_PYTHON" "$REPO/scripts/workflow.py" ccm-status --out "$CASE/raw_star" --tail 20
+```
+
+两条 tail 各在一个终端执行，Ctrl+C 仅退出查看。STAR 日志或运行清单尚未生成时，先看 run_console.log 或只读 monitor 快照。
+`ccm-status` 会更新 manifest 的检查字段，不是只读命令；返回非零或 GPU 未确认时要读具体失败码。
+
+Slurm 的 `sbatch` 本身是后台提交。已有计算节点分配内使用 nohup 仍受该分配生命周期约束，不会额外申请或延长资源。
+调度状态用 `squeue` / `sacct` 查询，资源值按站点确认，不能把登录节点的 nohup 当作计算作业。
 
 ## 5. 整理、质检、作图
 

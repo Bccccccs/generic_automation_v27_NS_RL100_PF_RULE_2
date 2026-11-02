@@ -386,6 +386,7 @@ def test_workflow_dispatch_table_includes_residual_training():
         "ccm",
         "ccm-status",
         "ccm-monitor",
+        "ccm-qualify",
         "organize",
         "check",
         "figures",

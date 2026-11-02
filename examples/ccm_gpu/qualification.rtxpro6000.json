@@ -46,6 +46,7 @@
     "gpu_count_source": "manual 独占服务器，按 nvidia-smi 实测 4 卡"
   },
   "sim_review": {
+    "sim_sha256": "435a91557dccbbb5ab93129ada3056367d0d9a7e9d3bf5717919b96fb8abbf04",
     "items": [
       {
         "name": "Implicit Unsteady",

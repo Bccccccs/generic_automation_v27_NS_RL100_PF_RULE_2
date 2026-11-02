@@ -48,6 +48,12 @@ def _ccm_monitor(argv: list[str]) -> int:
     return main(argv)
 
 
+def _ccm_qualify(argv: list[str]) -> int:
+    from flow_control.cli.ccm_qualify import main
+
+    return main(argv)
+
+
 def _organize(argv: list[str]) -> int:
     from flow_control.cli.organize_outputs import main
 
@@ -91,6 +97,7 @@ COMMANDS: dict[str, tuple[str, Callable[[list[str]], int]]] = {
     "ccm": ("生成宏、运行 STAR-CCM+ 或打包/校验已有结果", _ccm),
     "ccm-status": ("查看 STAR-CCM+ 的 Slurm、MPI、Step 和错误状态", _ccm_status),
     "ccm-monitor": ("每秒只读刷新 STAR 求解速度、进度和本机进程", _ccm_monitor),
+    "ccm-qualify": ("只读探测当前节点并生成 GPU 试跑资格文件", _ccm_qualify),
     "organize": ("将 CCM 输出整理为标准 Case", _organize),
     "check": ("执行质量检查并生成诊断 PNG", _check),
     "figures": ("根据标准 Case 生成 5 张 SVG 汇总图", _figures),

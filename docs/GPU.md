@@ -69,6 +69,16 @@ Slurm 限制（2026-10-14 实测）：
 - 每次 SSH 登录会自动接入同一个 tmux 会话 `ssh_tmux`，多个窗口共享输入；`touch ~/.no_auto_tmux` 后重连可获得独立 shell。
 - 同样需要 2.2 的 `cd "$CASE_DIR"` 变通方法。资格文件 `configs/ccm_gpu/qualification.rtxpro5000.json`（manual，卡数 [1,2]）。
 
+### 2.4 固定后台启动与监控
+
+工作站/租用容器统一使用 `nohup`，固定 `<case>/run_console.log` 和 `<case>/launcher.pid`，
+STAR求解日志固定在 `<case>/raw_star/starccm_flow_control.log`。每个算例保存 `command_context.env` 和 `COMMANDS.md`；
+后台启动、显式Case监控、一次只读快照、日志与PID命令统一见 [`COMMANDS.md`](COMMANDS.md) 第4节，准备方法见 AGENTS.md 第5.4节。
+Pro6000已有独立部署的Python和源码路径，应把它们写入算例上下文；新终端加载上下文后使用固定命令，不重新拼路径。
+
+`ccm-monitor` 使用 `COLUMNS=4096` 减少长命令截断，Ctrl+C只退出监控。后台启动PID不是求解完成证据。
+Slurm的sbatch本身是后台提交；计算节点上的nohup仍受原资源分配/门户作业生命周期限制。
+
 ## 3. 海光集群逐步操作
 
 | 步骤 | 在哪 | 做什么 | 频率 |
@@ -108,14 +118,16 @@ python scripts/workflow.py ccm \
   --starccm-path "$STARCCM_BIN" --region 区域 --time-step 1e-4 \
   --np 8 --compute-backend gpu --gpgpu auto:8:nomps --mpi-driver openmpi --execution-mode dry-run
 
-# 8. 真实运行（长算例放在 tmux/screen/nohup 里）
-python -u scripts/workflow.py ccm \
+# 8. 固定后台运行（只能在本次已有计算节点分配内；确认设备空闲后）
+CCM_PYTHON="$(command -v python)"
+nohup "$CCM_PYTHON" -u "$PROJECT_DIR/scripts/workflow.py" ccm \
   --schedule "$CASE_DIR/input/actuation_schedule.csv" --sim "$SIM_PATH" --out "$CASE_DIR/raw_star" \
   --starccm-path "$STARCCM_BIN" --region 区域 --time-step 1e-4 \
   --scheduler slurm --slurm-job-id "$SLURM_JOB_ID" \
   --np 8 --compute-backend gpu --gpgpu auto:8:nomps --mpi-driver openmpi \
-  --gpu-qualification configs/ccm_gpu/qualification.hygon.json --execution-mode run \
-  2>&1 | tee "$CASE_DIR/ccm_gpu_run.log"
+  --gpu-qualification "$PROJECT_DIR/configs/ccm_gpu/qualification.hygon.json" --execution-mode run \
+  < /dev/null > "$CASE_DIR/run_console.log" 2>&1 &
+printf '%s\n' "$!" > "$CASE_DIR/launcher.pid"
 ```
 
 参数要点：`--np` 必须等于卡数（1 卡 1 rank）；`:nomps` 不能省；卡数必须在资格文件
@@ -123,8 +135,10 @@ python -u scripts/workflow.py ccm \
 
 ```bash
 # 9. 监控
-python scripts/workflow.py ccm-monitor --out "$CASE_DIR"         # 每秒刷新步速、进度、ETA（只读）
-python scripts/workflow.py ccm-status --out "$CASE_DIR/raw_star"
+COLUMNS=4096 "$CCM_PYTHON" "$PROJECT_DIR/scripts/workflow.py" ccm-monitor --out "$CASE_DIR" --interval 1
+COLUMNS=4096 "$CCM_PYTHON" "$PROJECT_DIR/scripts/workflow.py" ccm-monitor --out "$CASE_DIR" --once
+tail -n 40 -f "$CASE_DIR/run_console.log"
+tail -n 40 -f "$CASE_DIR/raw_star/starccm_flow_control.log"
 watch -n 2 hy-smi                                                # HCU%/VRAM% 只作辅助观察
 python3 -c "import json,sys;r=json.load(open(sys.argv[1]));print(r['state'],r.get('failure_code'),r.get('actual_backend'))" "$CASE_DIR/raw_star/gpu_execution.json"
 ```
@@ -139,14 +153,15 @@ python3 -c "import json,sys;r=json.load(open(sys.argv[1]));print(r['state'],r.ge
   必须用 `--gpu-qualification <文件>` 指定它；`dry-run` 不读它。
 - 每次真实运行都会**完整重新校验**：先查格式（`starccm/runtime/gpu_qualification.py`），再在预检里拿本机实时信息逐项比对
   （`starccm/runtime/gpu_preflight.py`）。任何一项不符就 `BLOCKED`，不会启动 STAR。
-- **一台机器一份**，放在那台机器的 `configs/ccm_gpu/qualification.<机器名>.json`。英伟达租用机器每换一台都要写一份新的；
+- **一台机器一份**，推荐用 4.3 的 `ccm-qualify` 生成到新的 `runs/_evidence/qualification_.../qualification.json`。已有人工文件也可继续显式引用；每换一台机器都要生成或核验新的配置；
   同一台机器只要 STAR、驱动、`.sim` 不变，就可以一直用。
 - JSON 里**不能加注释或自定义字段**（如 `"_comment"`），未知字段会被直接拒绝。说明文字写进 `match_rule`、`evidence`、`source` 这些字符串字段里。
 
 ### 4.2 英伟达机器：以 PRO 6000 现用文件为基准
 
 [`examples/ccm_gpu/qualification.rtxpro6000.json`](../examples/ccm_gpu/qualification.rtxpro6000.json) 是 PRO 6000 工作站上
-**实际在用、用户 2026-10-13 亲自核验过的文件**，从服务器原样拷来（sha256 `bfc492b0…10ecb3`），格式校验通过：
+**以实际在用、用户 2026-10-13 亲自核验过的文件为底稿**；2026-10-31 仅补入现有 manifest 记录的 cifu0 模板哈希，
+未改变六项人工核验结论、核验人和日期。格式校验通过：
 
 ```json
 {
@@ -192,6 +207,7 @@ python3 -c "import json,sys;r=json.load(open(sys.argv[1]));print(r['state'],r.ge
     "gpu_count_source": "manual 独占服务器，按 nvidia-smi 实测 4 卡"
   },
   "sim_review": {
+    "sim_sha256": "435a91557dccbbb5ab93129ada3056367d0d9a7e9d3bf5717919b96fb8abbf04",
     "items": [
       {"name": "Implicit Unsteady",       "kind": "solver", "status": "compatible", "source": "Yan Bochao 于 2026-10-13 人工核验确认可用；模型清单与老集群 cifu0.sim 资格文件一致；2606 文档章节未记录"},
       {"name": "Segregated Flow",         "kind": "model",  "status": "compatible", "source": "（同上）"},
@@ -225,91 +241,65 @@ $ ls <STAR 安装目录>/mpi/openmpi/
 5.0.9-cda-002
 ```
 
-### 4.3 换一台新的英伟达机器：5 步
+### 4.3 换机器：自动生成资格文件（推荐）
+
+在目标机器代码和 STAR 安装就绪后，用统一入口执行**只读诊断**。下面沿用 `AGENTS.md` 5.2 已确认的
+`STARCCM_BIN` 和 `SIM`，不申请作业、不启动求解、不接触许可证文件：
 
 ```bash
-# 在新机器的仓库根目录执行；STARCCM_BIN 换成这台机器上 starccm+ 的绝对路径
-STARCCM_BIN=/path/to/STAR-CCM+21.04.007-R8/star/bin/starccm+
-MACHINE=<机器名，如 rtxpro5000>
-
-# 1. 取证：一次收齐版本、系统、GPU、MPI 信息，留作 evidence（只读，不改任何东西）
-mkdir -p runs/_evidence configs/ccm_gpu
-bash examples/ccm_gpu/collect_environment_evidence.sh "$STARCCM_BIN" > runs/_evidence/$MACHINE.txt 2>&1
-"$STARCCM_BIN" -version
-uname -srm; grep '^ID=' /etc/os-release
-nvidia-smi --query-gpu=index,name,driver_version,mig.mode.current --format=csv,noheader
-ls "$(dirname "$(dirname "$(dirname "$STARCCM_BIN")")")/mpi/openmpi/"
-
-# 2. 以 PRO 6000 文件为底稿
-cp examples/ccm_gpu/qualification.rtxpro6000.json configs/ccm_gpu/qualification.$MACHINE.json
-
-# 3. 按下表改字段（编辑器手改）
-
-# 4. 离线校验格式（只查格式，平台/驱动/版本要到第 5 步才实时比对）
-PYTHONPATH=. python -c "from pathlib import Path; from starccm.runtime.gpu_qualification import load_gpu_qualification as f; f(Path('configs/ccm_gpu/qualification.$MACHINE.json')); print('格式校验通过')"
-
-# 5. 真实运行（--scheduler 必须与文件里的 scheduler 一致），然后看预检是否通过
-python3 -c "import json,sys;r=json.load(open(sys.argv[1]));print('预检:',(r.get('evidence') or [{}])[0].get('state'));print('最终:',r.get('state'),r.get('failure_code'));print(r.get('failure_detail') or '')" <case_dir>/raw_star/gpu_execution.json
-#    “预检: PREFLIGHT_PASSED”即资格文件被接受；“最终”一行仍会是 FAILED GPU_EXECUTION_UNCONFIRMED（见第 1 节），
-#    被拒时“预检”为 BLOCKED，failure_code / failure_detail 说明是哪个字段不符（对照 4.6）。
-#    注意：按 2.2 的变通方法 cd 到 Case 目录运行时，--gpu-qualification 要写绝对路径。
+python scripts/workflow.py ccm-qualify --starccm-path "$STARCCM_BIN" --sim "$SIM"
 ```
 
-第 3 步逐字段改法（“PRO 6000 值”一列即样例里的值）：
+默认底稿和输出位置由仓库绝对路径确定，与当前 shell 的目录无关。输出为
+`runs/_evidence/qualification_<时间>_<唯一后缀>/`，包含：
 
-| 字段 | PRO 6000 值 | 新机器怎么填 | 换机器要改？ | 运行时怎么比对 |
-|---|---|---|---|---|
-| `reviewed_at` | `2026-10-13` | 今天的日期 `YYYY-MM-DD` | 改 | 不能晚于今天 |
-| `reviewer` | `Yan Bochao` | 核验人姓名 | 一般不改 | 非空 |
-| `star_release` | `2606` | `-version` 输出里 `STAR-CCM+` 后面的发布号 | STAR 不同才改 | 只记录 |
-| `star_build` | `21.04.007` | `-version` 输出里 `Build` 后面的号 | STAR 不同才改 | 必须出现在 `-version` 输出里，否则 `STAR_BUILD_MISMATCH` |
-| `precision` | `double` | `-version` 输出括号里的精度 | STAR 不同才改 | 只记录 |
-| `documentation[].build` | `21.04.007` | 与 `star_build` 相同 | 随 `star_build` 改 | 必须等于 `star_build` |
-| `documentation[].source` | `runs/_evidence/rtxpro6000.txt` | `runs/_evidence/<机器>.txt` | 改 | 非空 |
-| `approved_platforms[].os` / `cpu_arch` | `Linux` / `x86_64` | `uname -srm` 第一项和最后一项 | 通常不改 | 与本机精确相等（不分大小写） |
-| `approved_platforms[].os_id` | `ubuntu` | `/etc/os-release` 的 `ID=` | 系统不同才改 | 与本机精确相等；不想比对可删掉这个字段 |
-| `approved_platforms[].gpu_vendor` | `nvidia` | `nvidia` | 不改 | 决定用 `nvidia-smi` 查卡 |
-| `approved_platforms[].gpu_model` | `RTX PRO 6000 Blackwell Server Edition` | `nvidia-smi` 设备名去掉前缀 `NVIDIA ` | **改** | 必须是每张要用的卡的设备名子串（不分大小写），否则 `PLATFORM_NOT_APPROVED`。注意 Server Edition 与 Workstation Edition 名字不同 |
-| `approved_platforms[].driver_requirement` | `>=590.48.01` | `>=` + 本机 `driver_version` | **改** | 只比较数值；本机驱动低于它就拒绝。只能写 `>=版本` 或 `==版本` |
-| `approved_platforms[].match_rule` / `evidence` | 见样例 | 照样例改成本机的卡数、取证文件名和日期 | 改 | 非空，`match_rule` 里不能有 `*` |
-| `approved_launch.identity` | `/home/ybc/apps/.../starccm+` | `$STARCCM_BIN` 的绝对路径 | **改** | 非空（运行时不比对路径） |
-| `approved_launch.identity_sha256` | `null` | `null`，或 `sha256sum "$STARCCM_BIN"` 的结果 | 可选 | 64 位小写十六进制或 `null` |
-| `approved_launch.scheduler` | `manual` | 租用机器、工作站用 `manual`；Slurm 集群用 `slurm` | 视机器 | 必须等于命令行的 `--scheduler`，否则 `LAUNCH_NOT_APPROVED` |
-| `approved_launch.mpi` / `mpi_version` | `openmpi` / `5.0.9-cda-002` | `openmpi` / `mpi/openmpi/` 下的目录名 | STAR 不同才改 | 非空（不比对） |
-| `approved_launch.launch_method` | `独占工作站本机启动，无 machinefile` | 如实描述 | 视机器 | 非空 |
-| `approved_launch.approved_gpu_counts` | `[1, 2, 3, 4]` | 从 1 到本机卡数，如 2 卡写 `[1, 2]` | **改** | `--gpgpu auto:N:nomps` 的 N 必须在列表里，否则 `GPU_COUNT_NOT_APPROVED` |
-| `approved_launch.gpu_count_source` | `manual 独占服务器，按 nvidia-smi 实测 4 卡` | 改成本机卡数 | 改 | 非空 |
-| `approved_launch.approved_ranks_per_gpu` / `mps_policy` / `single_node_only` | `1` / `disabled` / `true` | 保持不变 | 不改 | 只能是这三个值 |
-| `sim_review.items` | 6 项，见样例 | 见 4.4 | 一般不改 | 每一项都必须是 `compatible` |
-| `required_flags` | `-gpgpu` / `-require-gpgpu-compatibility` | 保持不变 | 不改 | 必须与代码一致 |
-| `schema_version` | `ccm_gpu_qualification_v1` | 保持不变 | 不改 | 必须相等 |
+| 文件 | 内容 |
+|---|---|
+| `qualification.json` | 通过现有 loader 校验的 `ccm_gpu_qualification_v1` 试跑配置 |
+| `evidence.json` | 探测时间、底稿路径/哈希、筛选后的版本/系统/设备/驱动/MPI/调度事实；不保存诊断原文或环境变量 |
+| `AGENT_HANDOFF.md` | 人工核验来源、生成边界和下一步 |
 
-例：2 × RTX PRO 5000 租用容器（NexGPU，`/workspace` 路径）相对底稿只需改这些字段（卡名和驱动以该机器的 `nvidia-smi` 实测为准）：
+命令打印资格文件**绝对路径**和版本、设备、节点卡数、人工核验来源；将路径保存为 `$QUALIFICATION`，
+原 `ccm` 命令继续使用 `--gpu-qualification "$QUALIFICATION"`。已有输出目录一律拒绝覆盖；探测或写入失败不会留下
+可运行的 `qualification.json`。失败只提供类别说明，原始诊断 stdout/stderr 不落盘或回显。
 
-```diff
--  "reviewed_at": "2026-10-13",
-+  "reviewed_at": "<核验当天日期>",
--      "source": "runs/_evidence/rtxpro6000.txt",
-+      "source": "runs/_evidence/rtxpro5000.txt",
--      "gpu_model": "RTX PRO 6000 Blackwell Server Edition",
-+      "gpu_model": "<nvidia-smi 设备名去掉 NVIDIA 前缀>",
--      "match_rule": "os/cpu_arch 精确相等；gpu_model 为 nvidia-smi 设备名子串；4 卡同型号",
-+      "match_rule": "os/cpu_arch 精确相等；gpu_model 为 nvidia-smi 设备名子串；2 卡同型号",
--      "driver_requirement": ">=590.48.01",
-+      "driver_requirement": ">=595.84",
--      "evidence": "runs/_evidence/rtxpro6000.txt 与 nvidia-smi 实测（2026-10-13）"
-+      "evidence": "runs/_evidence/rtxpro5000.txt 与 nvidia-smi 实测（<日期>）"
--    "identity": "/home/ybc/apps/Siemens/21.04.007-R8/STAR-CCM+21.04.007-R8/star/bin/starccm+",
-+    "identity": "/workspace/Siemens/21.04.007-R8/STAR-CCM+21.04.007-R8/star/bin/starccm+",
--    "launch_method": "独占工作站本机启动，无 machinefile",
-+    "launch_method": "租用容器本机启动，root 运行，已放开 OpenMPI root 限制，无 machinefile",
--    "approved_gpu_counts": [1, 2, 3, 4],
-+    "approved_gpu_counts": [1, 2],
--    "gpu_count_source": "manual 独占服务器，按 nvidia-smi 实测 4 卡"
-+    "gpu_count_source": "manual 独占容器，按 nvidia-smi 实测 2 卡"
-```
+可选参数：
 
-`star_build`、`mpi_version`、`sim_review` 不变，因为这台容器装的也是 21.04.007，跑的也是同一份 `cifu0.sim`。
+| 参数 | 用途 |
+|---|---|
+| `--base` | 指定已人工核验的底稿；默认仓库 PRO6000 示例 |
+| `--output-dir` | 指定不存在的新目录 |
+| `--scheduler manual` / `slurm` | 默认只根据当前 `SLURM_JOB_ID` 判断；Slurm 必须有实际 RUNNING 单节点作业，且本机属于该分配 |
+| `--mpi-dir` | bundled OpenMPI 多版本时，显式选择该 STAR 安装 `mpi/openmpi` 下的实际版本目录 |
+
+**自动填写的内容与边界：**
+
+- 在仓库外临时目录执行 STAR `-version`、`-help`、设备和系统诊断；每条诊断有超时，无 shell 拼接。
+  只识别现有 NVIDIA `nvidia-smi` / 海光 `hy-smi` 诊断格式，不猜测其他厂商命令。
+- 自动填写 Linux、CPU 架构、发行版、设备型号、驱动、节点设备数、STAR 身份、原生/容器标记和 scheduler。
+  卡数为当前节点设备查询结果，不能解释为作业授予数或运行时可见数。
+- 驱动约束为 `==` + 当前实测数字版本，**不是厂商最低版本声明**。海光 `6.3.31-V1.5.0a` 记录原串，
+  按现有预检数值比较能力生成 `==6.3.31`。不同型号或驱动、混合厂商、MIG 未确认关闭均拒绝生成。
+- MPI 版本按该 STAR 安装 `mpi/openmpi/<版本>/` 识别，须有可执行 `bin/mpirun`，支持版本目录直接包含、
+  单层平台子目录和平台/编译器两层子目录；有界查找最多两层，不无限递归。
+  2026-10-31 PRO6000 实际确认的路径为 `mpi/openmpi/5.0.9-cda-002/linux-x86_64-2.28/gnu11.2/bin/mpirun`。
+  自动选择必须唯一；显式路径也须属于该安装，不会拿系统 MPI 或目录名猜测安装成功。
+- Slurm 在已分配的计算节点环境执行，核对当前 RUNNING 作业、单节点和实际加速资源；不自动 `sbatch` / `srun`。
+  不允许把已有作业上下文强制写成 manual。卡数、设备可见性、占用、MPI rank 和运行时资源限制继续由原预检核对。
+- 保持单节点、每卡一个 rank、禁用 MPS 和严格兼容参数；不继承原站点的进程占用豁免列表。
+
+**人工记录的继承条件：** 实际模板 SHA-256、完整 STAR build、发布号和精度必须与底稿一致。
+保留原 `reviewer`、`reviewed_at`、`sim_review.items` 和 `documentation`，不把自动探测日期写成新的人工核验日期。
+机器字段的生成证据说明这是试跑事实配置，不代表人工新增批准。底稿缺 `sim_review.sim_sha256`、含 `test_only`
+（包括 false 标记）或未解决的模型项，以及版本/模板不匹配时，必须停止；按 4.4 完成核验后再用 `--base` 指定新底稿。
+海光使用自己已核验的版本底稿，不能用默认 PRO6000 的 21.04.007 底稿替代 20.02.007。
+
+2026-10-31 已在 Pro6000 的 STAR 2606 / 21.04.007、cifu0.sim 和 4 张 RTX PRO 6000 环境完成自动生成、动作表和 dry-run；
+真机初次探测发现的 MPI 平台/编译器两层布局已修复。远端在 `COLUMNS=240` 下全仓 635 passed、14 skipped、1 个既有 warning。
+用户要求 GPU 占用时仅做 dry-run，未启动真实求解，状态保持 `UNVERIFIED`；Slurm 真机生成仍未验证。
+**生成成功不等于 PREFLIGHT_PASSED 或 GPU 求解通过**。因原远端工作区存在未提交改动，本次使用独立版本目录，
+具体部署路径、失败现场和验证记录见本地 `artifacts/pro6000_qualification_deploy_20261031_trial01/AGENT_HANDOFF.md`。
+原来的人工编辑流程仍可用于新版本/新模板，但核验人、日期和模型结论只能由真实核验产生。
 
 ### 4.4 `sim_review`：唯一需要人判断的部分
 
@@ -317,7 +307,7 @@ python3 -c "import json,sys;r=json.load(open(sys.argv[1]));print('预检:',(r.ge
   （Implicit Unsteady、Segregated Flow、Segregated Fluid Energy、K-Omega Turbulence、Gas density model、Motion）。
   海光集群 20.02 的运行日志里加载的模块与之对应：`SegregatedFlowModel/Solver`、`SegregatedFluidIsothermalModel`、
   `SstKwTurbModel`、`KwTurbSolver`、`MotionModel`。
-- **同一份 `.sim` + 同一个 STAR 版本**：直接沿用这 6 项（NexGPU 的文件就是这样做的）。
+- 自动复用这 6 项须严格满足 **同一份 `.sim` 的 SHA-256 + 相同完整 STAR build、发布号和精度**；生成器不会推断跨版本兼容。
 - **换了 `.sim`，或 STAR 换了大版本**：必须由用户本人在 STAR GUI（Continua → Physics、Solvers）里重新核对，
   对照该版本的 GPU 支持说明确认后再写 `compatible`，`source` 里写清是谁、哪天、依据什么确认的。
   agent 可以先用只读宏导出清单交给用户核对（任何 `.sim` 都能用，不修改、不保存 `.sim`）：
@@ -334,7 +324,7 @@ python3 -c "import json,sys;r=json.load(open(sys.argv[1]));print('预检:',(r.ge
   已有运行日志时，也可以用 `grep -E "Loading module|Initialization of" <case>/raw_star/starccm_flow_control.log | sort -u` 粗看一遍。
 - agent 不得代填 `compatible`。拿不准就写 `unknown`：运行会被拒绝，这正是这个检查的用途。不能为了通过检查去关闭物理模型。
 - `kind` 只能取 `solver` / `model` / `interface` / `motion` / `report` / `derived_part` / `mesh`；`status` 只能取 `compatible` / `incompatible` / `unknown`。
-  旧模板里的 `sim_sha256` 已不再校验，可以删掉。
+  `sim_review.sim_sha256` 是自动生成时复用核验的必要依据，不要删除；原运行时预检行为保持不变。
 
 ### 4.5 海光集群的文件与英伟达的差别
 
