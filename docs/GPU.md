@@ -449,3 +449,89 @@ python scripts/inspect_ccm_template.py --sim <new.sim> --out-dir runs/_inspect/<
 规律：速度主要受显存带宽限制，不受 FP64 算力限制（PRO 6000 与 A800 单卡相当）。同型号卡数增加时
 PRO 6000 近似线性；3080 从 8 卡到 16 卡只有约 76% 效率（可能跨节点，未确认）。生产首选 4 × PRO 6000；
 新租卡建议显存 ≥80 GB 且带宽高。是否每次测速都用同一 `.sim` 未确认。
+
+## 9. J02 直接吸气：物理试验已通过，生产负动作尚未接入
+
+### 9.1 原理与适用范围
+
+2026-11-04 在 `cifu0.sim` 的 J02 上验证：保留 `Mass Flow Inlet` 边界类型、`Boundary-Normal`
+流向和原物理模型，同一质量流量设定从 `+0.715 kg/s` 反号为 `−0.715 kg/s` 后，
+原始边界实测通量持续反向。该工况支持通过负质量流量实现从计算域经 J02 流出的净流量。
+这是直接规定抽气流量的边界条件，没有模拟实际抽气泵的能力限制；尚未验证其他喷口、其他模板、流量档或长期吸气稳定性。
+
+本次使用 STAR 2606 / 21.04.007 双精度、node01 的物理 GPU 0/2/3、3 MPI ranks；
+模板 SHA256 为 `435a91557dccbbb5ab93129ada3056367d0d9a7e9d3bf5717919b96fb8abbf04`。
+两例分别加载同一原始模板，初始物理时间均为 0，不能串接对照的最终状态。
+
+### 9.2 现有入口与待接入部分
+
+**没有新增生产动作模式、CLI 子命令或启动器。现有 `workflow.py actions → ccm` 框架可以复用，
+但目前不能在生产 YAML 中直接填负数并原样跑通。** 本次诊断只在独立试验目录内完成，共享代码和生产校验未改。
+
+| 层 | 当前行为 | 对正式吸气接入的影响 |
+|---|---|---|
+| `actions` | `balanced_singlejet_pulses` 要求正的 `mass_flow_levels`；共同动作校验拒绝负质量流量，且 `JET=1` 要求流量 >0 | 生产负动作尚未开放，不能把本次诊断当作新增可用 YAML 配置 |
+| 独立 CSV 校验器 | `JET=1` 同样要求正流量；关闭要求零 | 正式接入须明确定义带符号动作合同，保留关闭段零流量检查 |
+| `ccm --schedule`、运行计划和宏 CSV 读取 | 有完整 `cmd_massflow_01..24` 时原样传递其数值，不截零、不按负号关闭；本次计划保留了 `−0.715` | 可以复用现有启动入口，不需要新增吸气启动器 |
+| 生产宏 `applyMassFlow` | 向 `MassFlowRateProfile → ConstantScalarProfileMethod → quantity` 写值，单位 `kg/s` | 同一写入字段可接收正、负设定；不能用命令列冒充实际边界通量 |
+| 生产宏边界处理 | 写流量前主动调用 `setBoundaryType(MassFlowBoundary.class)` | 正式支持“保留原边界类型”时，应先核验原类型，避免静默重设；本次诊断副本已这样处理，生产代码尚未修改 |
+| 实测整理与评分 | 原始报告和标准打包后的通量符号口径不同，部分生产检查假设开启时为正 | 正式接入还需核对符号变换、开启判断和下游适用范围，不能仅放宽 YAML 校验 |
+
+代码核查位置：`flow_control/excitation_patterns/balanced_pulses.py`、`common.py`、
+`flow_control/generator/schedule_validator.py`、`flow_control/adapters/starccm_adapter.py`、
+`starccm_runner.py`、`flow_control/star_ingest/star_export_reader.py`。
+
+原模板质量流量方法实际为 `TimeTabularScalarProfileMethod`。
+本机 STAR API 中 `profile.getMethod(ConstantScalarProfileMethod.class)` 会选择常数方法，
+现有生产宏本就采用这一写法。两例诊断均沿用该质量流量输入方式，并记录方法转换及真实 SI 回读；
+仅开启段 J02 的设定符号不同。没有反转流向选项，也没有关闭或替换物理模型。
+首次诊断额外要求“原方法必须为常数”，在 0 步被自身保护拦截；修正后用新目录完成两例，原失败日志保留。
+
+正式接入尚未实施：后续应在明确授权的范围内调整动作合同、边界保护和通量检查并验证，
+继续复用现有 `actions`、`ccm` 和启动/监控方式。不能据本次结论把吸气数据交给仅按现有正喷气数据验证的 ROM 或策略。
+
+### 9.3 试验协议与结果摘要
+
+两例均为 `dt=1e-4 s`，前 50 步全关、中间 200 步仅 J02 开启、后 50 步全关，总长 0.03 s。
+固定取全局第 151–250 步（开启段最后 100 步）计分。判据为反向至少 95/100 步、
+平均幅值落在目标的 ±10%（0.6435–0.7865 kg/s）、关断回零、其他喷口关闭且无发散。
+零通量容差为 `1e-8 kg/s`，沿用现有物理质检默认值，并由本次对照前 50 步核实，未事后放宽。
+
+| 指标 | 吹气对照 | 反号例 |
+|---|---:|---:|
+| 开启设定值（kg/s） | +0.715 | −0.715 |
+| 最后 100 步原始带符号平均通量（kg/s） | −0.7150000000 | +0.7151135246 |
+| 平均幅值相对目标误差 | 约 0% | +0.0159% |
+| 前、后各 50 步实测通量（kg/s） | 全部为 0 | 全部为 0 |
+| 其他 23 口全程实测通量（kg/s） | 全部为 0 | 全部为 0 |
+| 实际设定回读最大误差（kg/s） | 0 | 0 |
+| STAR 退出码 / 完成步数 | 0 / 300 | 0 / 300 |
+
+反号例相对吹气对应步的反向数为 **100/100**。方向按带符号实测值判断，没有先取绝对值；
+本报告中吹气为负、吸气为正。两例原始输出和求解残差均有限，未见已知发散标记，
+边界类型、流向、物理模型及质量流量之外的其他 profile 前后比对一致。
+
+诊断新建 `taskA_raw_massflow_02`（`star.flow.MassFlowReport`），显式只选
+`区域/减运算.Document.Document_Body.J02`，单位 `kg/s`，每物理步求解后读取一次。
+该报告的带符号原始值写在 `raw_star/timeseries.csv` 的 `actual_massflow_02`；
+每步求解前后还回读全部 24 口的真实设定，每例共 14400 条。
+生产宏若复用已有 `actual_massflow_02` 报告，并不会重新核验其 parts 和单位，不能未经检查就套用上述报告身份。
+历史模板快照的 `[0,0,1]` 法向是旧宏硬编码，不能替代实际 `FlowDirectionOption` 核查。
+
+两例 Python 启动器均退出 1，原样 GPU 状态均为 `FAILED / GPU_EXECUTION_UNCONFIRMED`；
+这是第 1 节所述的 GPU 自动证据限制，须与 STAR 退出 0 和本次通量诊断结果分别报告，不手改 sidecar。
+模板加载日志还保留“在 non-recoverable error 后保存”的既有警告；未修复或覆盖原模板，结论限于本次实际完成的短时试验。
+本次数据未并入 B53，也没有改变 ROM/RL 放行状态。
+
+### 9.4 本地证据位置（不入库）
+
+证据根目录：`runs/taskA_J02_direct_suction_20261104_094728_trial01/`。
+这些文件只保留在求解机器，GitHub 上的说明不包含原始数据、诊断源码副本或 `.sim`：
+
+- 汇总：`RESULTS.md`、`pair_summary.json`、`J02_step_evidence.csv`（600 行）、`J02_signed_flux.png`。
+- 正式两例：`control_blow_retry01/`、`experiment_negative_retry01/`，各有 `COMMANDS.md`、
+  `command_context.env`、`AGENT_HANDOFF.md`、`launcher.pid`、`launcher_exit_code.txt`、`run_console.log`。
+- 各例 `raw_star/`：`timeseries.csv`、`diagnostic_setpoint_audit.csv`、
+  `diagnostic_metadata_before.txt` / `diagnostic_metadata_after.txt`、`starccm_flow_control.log`、`gpu_execution.json`、最终 `.sim`。
+- 实现与身份：`source_r2/`、`retry01_amendment.json`、`evidence/source_r2_sha256.json`、
+  `evidence/final_raw_sha256.json`；原始 `control_blow/` 的 0 步失败记录未删除。

@@ -70,12 +70,13 @@
 | 无喷气参考 | `runs/cifu0_nojet_11s`（11 s，dt=1e-4，与 B52 同模板、同初始条件） |
 | 代表喷口 | J02/J03/J09/J11/J17/J19（六区各一个），流向 S1 → S2 → S3 |
 
-## 4. 当前进度（2026-10-31）
+## 4. 当前进度（2026-11-04）
 
 | 部分 | 状态 | 位置 |
 |---|---|---|
 | 无喷气参考 11 s | 完成（GPU） | `runs/cifu0_nojet_11s` |
 | B52 v2 训练 10.1 s / 验证 | 完成（GPU） | `runs/b52_v2/training`、`runs/b52_v2/validation` |
+| J02 直接吸气诊断 | 单工况短脉冲通过：反向 100/100、关断回零；生产负动作未接入，未并入 B53 | [GPU 手册第 9 节](docs/GPU.md#9-j02-直接吸气物理试验已通过生产负动作尚未接入)；本地 `runs/taskA_J02_direct_suction_20261104_094728_trial01/` |
 | B53 数据集 | 完成，训练 24 事件放行 23 | `artifacts/B53_training_data/` |
 | B54 ARX + 岭回归 | 完成，`REVIEW_REQUIRED`；验证滚动 RMSE S1≈130、S2≈370、S3≈494–551 N，已接近底噪 | `artifacts/B04_real_ROM_*` |
 | B55 残差网络 | 完成一次训练，与 B54 几乎无差别 | `artifacts/B55_residual_20261018_trial01` |
@@ -312,6 +313,7 @@ OMP_NUM_THREADS=1 python -u scripts/workflow.py train-probabilistic-rom --config
 
 | 问题 | 说明 |
 |---|---|
+| 生产吸气动作未接入 | J02 反号诊断已通过，但 actions 仍拒绝负流量；生产宏还会重设边界类型，正式接入需处理动作合同、边界保护及通量检查，见 `docs/GPU.md` 第 9 节 |
 | GPU 证据永远“未确认” | `starccm/runtime/gpu_evidence.py` 的 `REGISTERED_LOG_PATTERNS` 为空；登记需真实脱敏日志 + 测试 + 用户同意 |
 | `run_python.slurm` 资源过时 | 16 任务 + 128G 违反 3.8 GB/核，且未申请 `dcu`；修改前需与用户确认新取值（未改） |
 | STAR 2606 模块遮蔽 | 仓库 `starccm/` 包与 STAR 自带 `starccm` 模块同名；目前靠 `cd` 到 Case 目录规避 |
