@@ -1,0 +1,22 @@
+{
+  "target_kind": "software_test",
+  "L_target": 0.0,
+  "rom_dt_s": 0.01,
+  "control_dt_s": 0.02,
+  "horizon_s": 0.4,
+  "reward_window_s": 0.1,
+  "startup_discard_s": 0.04,
+  "mean_scale_N": 10.0,
+  "rms_scale_N": 10.0,
+  "mean_weight": 1.0,
+  "rms_weight": 1.0,
+  "gas_weight": 0.01,
+  "switch_weight": 0.01,
+  "per_jet_max": 1.0,
+  "total_max": 1.0,
+  "max_active": 1,
+  "supported_combinations": [[0], [1], [2], [3], [4], [5]],
+  "max_delta": 1.0,
+  "min_dwell_s": 0.02,
+  "actuator_assumption": "ideal_tracking"
+}

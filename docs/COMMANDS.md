@@ -5,6 +5,20 @@
 
 | 子命令 | 作用 | 实现 |
 |---|---|---|
+| `taskC-long-port-duration` | 冻结 334 参数局部模型，扫描 7,200 项喷口和时长组合，训练长程反馈并作原生复核。用 `--out` 指定新目录 | `flow_control/cli/taskc_long_port_duration.py` |
+| `taskC-long-variable-flow` | 共用长保持响应库，训练 24 口单口连续流量与离散档位对照。可用 `--stage bank` 和 `--stage train` 分阶段执行，`--out` 指定本次产物目录 | `flow_control/cli/taskc_long_variable_flow.py` |
+| `taskC-long-uncapped` | 配对复用上一轮训练和选型背景，训练无累计气量限制的 λ=1.00 长回合反馈策略，分别记录喷气和吸气量。通过 `--out` 指定新目录 | `flow_control/cli/taskc_long_uncapped.py` |
+| `taskC-long-credit` | 在同一冻结响应核和背景上配对训练自由用气的 100 槽反馈策略，比较 GAE λ=0.90 与 1.00，冻结权重供原生复核。通过 `--out` 指定新目录 | `flow_control/cli/taskc_long_credit.py` |
+| `taskC-long-reserve` | 同背景配对训练自由用气和前 50 槽限额 2.86 kg 的 100 槽反馈策略，复用 `--previous` 试验的冻结响应核。通过 `--out` 指定新目录 | `flow_control/cli/taskc_long_reserve.py` |
+| `taskC-long-feedback` | 用连续背景和跨槽响应训练 10 秒、100 次决策的喷吸策略。双卡训练后冻结权重，原生模型逐步闭环复核 | `flow_control/cli/taskc_long_feedback.py` |
+| `taskC-combo24-gpu` | 两张 CUDA 卡并行覆盖 24 口的 1,201 个喷吸动作，在覆盖全部口位的 48 项短名单上训练两槽反馈策略及同预算对照。chen-csu 使用 ccm 环境与 CuPy 14.2.0。[运行参数、结果与复现命令](../artifacts/taskC_combo24_gpu_20261127_trial01/README.md) | `flow_control/cli/taskc_combo24.py` |
+| `taskC-deep24-feedback` | 用冻结的 24 路升力代理训练两次 100 ms 的随机起步反馈策略，输出冻结权重、全量固定动作对照和逐窗评分 | `flow_control/cli/taskc_deep24.py` |
+| `taskB-rom-compare` | 在原生时间网格上拟合正负脉冲响应和 ARX，按工况和恢复窗口与冻结 v3 比较 | `flow_control/cli/taskb_rom_compare.py` |
+| `taskB-rom-forecast` | 对 0.6000 s 共同初态的新动作表锁定候选模型预测，供配对 CFD 完成后评分 | `flow_control/cli/taskb_rom_forecast.py` |
+| `taskB-prepare` | 在新 taskB 目录生成动作、配对清单、预算、逐行审计及 dry-run，不启动 STAR | `flow_control/cli/taskb_prepare.py` |
+| `taskB-inspect` | 生成新模板只读宏；显式 `--execution-mode run` 时仅加载导出模型、区域、初场和报告，不推进求解、不保存模板 | `flow_control/cli/taskb_inspect.py` |
+| `taskB-sequence` | 当前初始轨迹家族串行采数；接管已启动前缀，前缀/先导科学验收后继续，失败停止；不创建伪独立重复 | `flow_control/cli/taskb_sequence.py` |
+| `taskB-record-exit` | systemd退出钩子，记录进程退出码/信号、STAR/GPU原始状态及最近进度，不改GPU证据 | `flow_control/cli/taskb_record_exit.py` |
 | `actions` | 动作 YAML → `input/actuation_schedule.csv` | `flow_control/generator/`、`excitation_patterns/` |
 | `ccm` | 生成宏、启动 STAR（CPU/GPU）、自动整理 | `flow_control/cli/run_starccm.py` → `adapters/starccm_runner.py` |
 | `ccm-status` | Slurm、MPI、步数和错误状态（会回写清单） | `flow_control/cli/ccm_status.py` |
@@ -22,6 +36,17 @@
 `scripts/analysis/plot_raw_vs_delta.py`、`plot_report_figures.py`（汇报图）。数据集和 ROM 见 [`ROM.md`](ROM.md)。
 
 ## 1. 时间、窗口与动作表
+
+长作业可用 `ccm --checkpoint-interval 0.1` 每0.1物理秒保存重启快照，要求与各求解步长整除；默认0关闭。
+保存到 `raw_star/checkpoints/`，仅保留最近两份完成快照，索引 `checkpoint_index.csv` 保留实际时间、文件名和大小。
+续算须使用存在且完成的快照、新Case目录及绝对时间动作；不能从CSV恢复CFD流场。
+
+Task B 使用 `explicit_timeline`：每个 interval 显式给出绝对结束时间 `end`、`time_step` 和按 J01..J24 命名的逐口 `massflows`，
+未列出的口关闭。`start_time` 是加载模板/快照的绝对时间；相同 `window_id` 内步长必须一致，切换步长须拆窗口。
+该模式生成的元数据会自动启用 `ccm --use-schedule-time-steps`，禁止再用 `--time-step` 覆盖；宏会回读 STAR 物理时间与步长，失配即停止。
+本批约定 0→0.5 s 用 5e-5 s（10,000 步），下一步到 0.5001 s，之后用 1e-4 s；续算不重置物理时间。
+0.6 s 仅为待流场核验的首喷候选；dry-run 和监控摘要不构成真实步长实施证据。
+以下固定步长公式适用于既有模式，不用于 Task B 分段时间表。
 
 - `time_step`：求解器物理时间步（当前 1e-4 s）；`window_duration`：一个动作窗口的长度；`total_windows`：窗口数。
 - 总物理时间 = `total_windows × window_duration`；窗口长度必须是时间步的整数倍。
@@ -140,6 +165,7 @@ python scripts/workflow.py figures --case-dir <case_dir> --mode ccm [--start-tim
 ```
 
 - `organize` 的 `--sample-ownership`：`auto` 只在 runtime CSV 自带 `window_id` 时推断为 `embedded`；只有监视器导出的旧数据必须显式指定。
+- `organize --manifest` 可传入含实际模板/表面信息的 YAML 清单，避免整理时丢失来源证据；不会改变原始 GPU 执行结论。
 - `check` 中的物理一致性检查默认读取 `configs/mappings/B02_boundary_mapping.csv`、`B02_report_mapping.csv`；
   manifest 顶层或 `star:` 段的 `boundary_mapping_file` / `report_mapping_file` 可覆盖。
 - 验收：`quality_report.json` 的 `run_success_flag=true`、blocker 为 0；`JET_*`、`cmd_massflow_*`、`actual_massflow_*` 各 24 列齐全。
@@ -186,13 +212,26 @@ python -m pytest -q tests/test_b53_dataset.py tests/test_b54_from_b53.py # 部�
 | B53 `REFERENCE_TIME_MISMATCH` | 参考算例时间步或时长与数据 Case 不一致 |
 | STAR 2606 报 `No module named starccm.__main__` | 仓库 `starccm/` 包遮蔽；`cd` 到 Case 目录再用绝对路径运行，见 [`GPU.md`](GPU.md) 2.2 |
 
+
+### Task B 降功耗续采（2026-11-10）
+
+统一入口 `workflow.py taskB-collect --batch ... --plan ... --out ... --power-limit 250 --execute`，具体绝对路径命令见 `runs/taskB_collect_250w_20261110_trial01/COMMANDS.md`。不带 `--execute` 仅核查库存。此队列按用户授权先采数后整理，不写入科学批准；复用严格核验的完整结果及保存索引匹配的最新断点，失败停止，不自动重置GPU或重试。新求解写新目录，历史数据保留；全部采数完成后合并时间序列并执行标准整理与质检。当前硬件最低250W，管理员设置功耗并释放两卡前只等待、不求解。
+
+
+周期缩短修订（2026-11-10）：`workflow.py taskB-shorten-periodic`在新目录生成12个2秒周期动作、独立审计与dry-run，同时保留其他65个工况路径。正在运行的队列使用`taskB-collect --handoff`安全交接：只暂停旧调度，当前求解继续，完整成功后才启动修订队列。新旧unit及暂停整批命令见`runs/taskB_collect_250w_periodic2s_20261110_trial01/COMMANDS.md`；旧调度的T状态是有意暂停分发，不能据此判定STAR挂死，也不要单独恢复旧调度。
+
+
 ### Task B 自动恢复
+
+可从 [启动范例](../examples/ccm_gpu/taskb_auto_recover.example.sh) 派生当前 CFD 批次的启动脚本。运行 `bash examples/ccm_gpu/taskb_auto_recover.example.sh --help` 查看参数，用 `TASKB_PYTHON` 指定解释器。范例默认只盘点，显式传入 `--execute` 才启动求解。按当前批次调整功耗和重试参数，运行数据放在新目录。
 
 `taskB-collect --auto-recover`根据已核实的 STAR 退出码和应用日志判定是否恢复，默认未启用。`--max-retries 5 --max-total-retries 20 --max-no-progress 2 --retry-delay 600`限制重试和冷却。每次重试使用新目录，从保存索引匹配的最新断点续算。用`--after-unit`和`--previous-out`可等待现有队列故障后接管，人工停止或正常完成不触发恢复。
 
 采数结束后，`taskB-collect` 默认并行整理和质检4个工况，可用 `--organize-workers` 调整。已完成采数的批次可用 `--organize-only` 在新目录处理已有原始数据。传入 `--previous-out` 可链接旧目录中整理及质检均通过的完整产物，其他工况在新目录输出。实时进度见 `collection_state.json`，失败工况见 `organization_failures.json`。整理会校验终段退出状态、结果快照存在及完整原始时序，不重复计算最终 `.sim` 快照哈希。科学验收单独完成。
 
-2026-11-11 修订：自动恢复也匹配 STAR 退出32且同时有 CUDA 702 启动超时与 AmgX_default_comm 日志的故障。
+本次完整绝对路径、运行状态、暂停两个服务的命令见`runs/taskB_collect_auto_20261110_trial01/COMMANDS.md`。暂停后不自动恢复，重启必须新目录。真实故障自动接管尚待观察，不据测试通过认定GPU稳定性问题已解决。
+
+2026-11-11 修订：自动恢复也匹配 STAR 退出32且同时有 CUDA 702 启动超时与 AmgX_default_comm 日志的故障。本轮服务与状态命令见 `runs/taskB_collect_auto_20261111_trial01/COMMANDS.md`。
 
 2026-11-19 增加 STAR 退出1的恢复条件。除已支持的 AMGX Thrust failure，现也识别 `AmgX_default_comm` 的 `MPI_ABORT`（MPI Errorcode 1）后出现的 Java Broken pipe 或 `ClientServerObject.getProperties()` 空指针。两条日志按出现顺序匹配。故障分类使用应用日志，内核 Xid 需另行核实。
 

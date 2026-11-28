@@ -1,0 +1,16 @@
+{
+  "model": "/home/ybc/projects/ROM_models_20261110_181227/payload/artifacts/B04_real_ROM_model.json",
+  "dataset": "/home/ybc/projects/ROM_models_20261110_181227/payload/artifacts/B53_training_data/training_dataset.csv",
+  "train_end_index": 5000,
+  "development_begin_index": 6000,
+  "development_starts": [6200, 6600, 7000],
+  "episode_slots": 4,
+  "seeds": [17, 29, 43],
+  "episodes_per_seed": 200,
+  "seconds_per_seed": 120,
+  "learning_rate": 0.0003,
+  "mean_weight": 1.0,
+  "rms_weight": 1.0,
+  "gas_weight_per_kg": 0.05,
+  "switch_weight_per_component": 0.001
+}

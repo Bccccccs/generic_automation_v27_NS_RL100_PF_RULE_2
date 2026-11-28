@@ -1,7 +1,6 @@
 # Flow Control：喷气流动控制的 STAR-CCM+ 数据生产与 ROM 识别
 
-用 STAR-CCM+ 仿真 24 个底部喷口（J01～J24）的喷气对六区升力 `Fz_S1L … Fz_S3R` 的影响，
-产出训练数据并识别降阶模型（ROM）。
+用 STAR-CCM+ 生成底部喷口动作与六区竖向力 `Fz_S1L … Fz_S3R` 的时序，识别降阶模型（ROM）。动作表有 24 个喷口通道，当前 Task B v3 从 `validation.sim` 的共同 0.6000 s 快照预测六个代表口的喷气和吸气响应。模型的验证范围见 [ROM 手册](docs/ROM.md)。
 
 > 接手开发或让 AI agent 运行项目：先读 [`AGENTS.md`](AGENTS.md)。
 
@@ -13,9 +12,9 @@
        └─ ccm（CPU / GPU）► <case>/raw_star/                       STAR 日志、timeseries.csv、结果 .sim
             └─ 自动整理 ───► <case>/processed/timeseries.csv
                  └─ check / figures ► quality_report.json、诊断图
-                      └─ B53 ──► artifacts/B53_training_data/        ΔFz = Fz − 同时刻无喷气参考
-                           └─ B54 ARX（主模型）/ B55 残差网络 / B56 概率集成
-                                └─ B06 冻结模型独立验证
+                      ├─ cifu0.sim 历史路线：B53 → B54 ARX / B55 残差网络 / B56 概率集成 → B06 验证
+                      └─ validation.sim：Task B 分组与同刻全关差分 → v3 六区开环响应
+                               └─ Task C：固定时序搜索、代理内策略评估与配对 CFD 方案
 ```
 
 统一入口：`python scripts/workflow.py <子命令>`（`--help` 列出全部子命令）。

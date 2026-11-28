@@ -68,7 +68,10 @@ class ProbabilisticEnsembleROM:
                 (y-np.asarray(self.scaler['output_mean']))/np.asarray(self.scaler['output_scale']))
 
     def forward(self,member,x):
-        raw=member(x); mu=raw[...,:6]
+        return self._distribution_heads(member(x), x)
+
+    def _distribution_heads(self,raw,x):
+        mu=raw[...,:6]
         if self.prediction_mode=='state_increment':
             # x ends with the latest standardized six-region state. The public
             # output remains y[k], not the temporal increment y[k]-y[k-1].
