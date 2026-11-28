@@ -27,6 +27,7 @@ from flow_control.sampling import ACTUATION_TIME_COLUMN
 MASSFLOW_COLUMNS = tuple(f"cmd_massflow_{idx:02d}" for idx in range(1, 25))
 # 当前支持的激励模式
 SUPPORTED_ACTUATION_MODES = {
+    "explicit_timeline",       # 绝对时间、逐口流量与分段求解步长
     "no_jet_reference",       # 全关参考模式
     "pulse_singlejet",        # 单喷口脉冲
     "step_singlejet",         # 单喷口阶跃
@@ -120,6 +121,9 @@ class ActuationConfig:
     repetitions_per_jet: int = 1
     checkpoint_duration: float = 0.0
     recovery_duration: float = 0.0
+    start_time: float = 0.0
+    intervals: tuple[dict[str, Any], ...] = ()
+    allow_suction: bool = False
 
     def __post_init__(self) -> None:
         """初始化后处理：统一 command_amplitude 和 mass_flow_rate 两个字段。"""
@@ -309,6 +313,9 @@ class ActuationConfig:
             repetitions_per_jet=int(actuation.get("repetitions_per_jet", 1)),
             checkpoint_duration=float(actuation.get("checkpoint_duration", 0.0)),
             recovery_duration=float(actuation.get("recovery_duration", 0.0)),
+            start_time=float(actuation.get("start_time", 0.0)),
+            intervals=tuple(actuation.get("intervals", [])),
+            allow_suction=actuation.get("allow_suction") is True,
         )
 
     @classmethod
@@ -329,6 +336,7 @@ class ScheduleTable:
     switches: list[list[int]]
     massflows: list[list[float]]
     window_durations: list[float] | None = None
+    solver_time_steps: list[float] | None = None
 
     @property
     def n_windows(self) -> int:
@@ -389,16 +397,19 @@ def rows_from_table(config: ActuationConfig, table: ScheduleTable) -> list[dict[
     这里的 JET_XX 是表格列名；落到 STAR 时必须映射到 JXX 喷气口，不能映射到 JETXX 底面区域。
     """
     rows: list[dict[str, Any]] = []
-    window_start = 0.0
+    window_start = config.start_time
     for window_id, (switch_row, massflow_row) in enumerate(zip(table.switches, table.massflows)):
         duration = (
             table.window_durations[window_id]
             if table.window_durations is not None
             else config.actuation_window_duration
         )
-        steps_per_window = round(duration / config.solver_time_step)
+        solver_dt = table.solver_time_steps[window_id] if table.solver_time_steps is not None else config.solver_time_step
+        if not math.isfinite(solver_dt) or solver_dt <= 0:
+            raise ValueError("solver time step must be finite and positive")
+        steps_per_window = round(duration / solver_dt)
         if not math.isclose(
-            steps_per_window * config.solver_time_step,
+            steps_per_window * solver_dt,
             duration,
             abs_tol=1e-10,
         ):
@@ -407,9 +418,9 @@ def rows_from_table(config: ActuationConfig, table: ScheduleTable) -> list[dict[
             )
         for step_in_window in range(steps_per_window):
             start = round(
-                window_start + step_in_window * config.solver_time_step, 12
+                window_start + step_in_window * solver_dt, 12
             )
-            end = round(start + config.solver_time_step, 12)
+            end = round(start + solver_dt, 12)
             record: dict[str, Any] = {
                 ACTUATION_TIME_COLUMN: start,
                 "window_id": window_id,
@@ -444,7 +455,7 @@ def write_config_summary(
 ) -> None:
     """写入激励计划配置摘要（YAML）和验证报告（JSON）。"""
     active_counts = [sum(row[idx] for row in table.switches) for idx in range(table.n_jets)]
-    total_massflows = [sum(row) for row in table.massflows]
+    total_massflows = [sum(abs(value) for value in row) for row in table.massflows]
     summary = {
         "mode": config.mode,
         "git_commit": current_git_commit(),
@@ -487,6 +498,20 @@ def write_config_summary(
     }
     if extra:
         summary["extra"] = extra
+    if table.solver_time_steps is not None:
+        summary.update({
+            "use_schedule_time_steps": True,
+            "solver_time_step_seconds": None,
+            "time_step_seconds": None,
+            "solver_steps_per_actuation_window": None,
+            "start_time_seconds": config.start_time,
+            "window_solver_time_steps": table.solver_time_steps,
+            "window_duration_seconds": None,
+            "actuation_window_duration_seconds": None,
+            "window_durations_seconds": table.window_durations,
+            "mass_flow_rate": None,
+            "mass_flow_source": "per-nozzle explicit intervals",
+        })
     with (config.output_dir / "config_summary.yaml").open("w", encoding="utf-8") as handle:
         yaml.safe_dump(summary, handle, sort_keys=False, allow_unicode=True)
     with (config.output_dir / "validation_report.json").open("w", encoding="utf-8") as handle:
@@ -508,7 +533,7 @@ def write_total_mass_flow_csv(config: ActuationConfig, table: ScheduleTable) -> 
                     row["t_start"],
                     row["t_end"],
                     sum(switch_values),
-                    sum(massflow_values),
+                    sum(abs(value) for value in massflow_values),
                 ]
             )
 
@@ -620,7 +645,7 @@ def validate_table(config: ActuationConfig, table: ScheduleTable) -> list[str]:
             errors.append(f"window {window_id} must contain {config.n_jets} switch and mass-flow values")
             continue
         active = sum(int(value) for value in switch_row)
-        total_mass_flow = sum(float(value) for value in massflow_row)
+        total_mass_flow = sum(abs(float(value)) for value in massflow_row)
         if config.max_active_jets is not None and active > config.max_active_jets:
             errors.append(f"window {window_id} has {active} active jets, max is {config.max_active_jets}")
         if config.max_total_mass_flow is not None and total_mass_flow > config.max_total_mass_flow + 1e-12:
@@ -630,12 +655,14 @@ def validate_table(config: ActuationConfig, table: ScheduleTable) -> list[str]:
         for idx, (switch_value, massflow_value) in enumerate(zip(switch_row, massflow_row), start=1):
             if switch_value not in (0, 1):
                 errors.append(f"window {window_id} JET_{idx:02d} must be 0 or 1")
-            if massflow_value < 0.0 or math.isnan(massflow_value):
-                errors.append(f"window {window_id} cmd_massflow_{idx:02d} must be non-negative")
+            if not math.isfinite(massflow_value):
+                errors.append(f"window {window_id} cmd_massflow_{idx:02d} must be finite")
+            if massflow_value < 0 and not (config.mode == "explicit_timeline" and config.allow_suction):
+                errors.append(f"window {window_id} cmd_massflow_{idx:02d} requires explicit_timeline with allow_suction")
             if switch_value == 0 and abs(massflow_value) > 1e-12:
                 errors.append(f"window {window_id} JET_{idx:02d}=0 requires cmd_massflow_{idx:02d}=0")
-            if switch_value == 1 and massflow_value <= 0.0:
-                errors.append(f"window {window_id} JET_{idx:02d}=1 requires cmd_massflow_{idx:02d}>0")
+            if switch_value == 1 and massflow_value == 0.0:
+                errors.append(f"window {window_id} JET_{idx:02d}=1 requires nonzero cmd_massflow_{idx:02d}")
     return errors
 
 
@@ -686,9 +713,11 @@ def generate_pattern_table(config: ActuationConfig) -> tuple[ScheduleTable, dict
     from .reference import generate as generate_reference
     from .sparse_groups import generate as generate_sparse
     from .step import generate as generate_step
+    from .timeline import generate as generate_timeline
 
     generators.update(
         {
+            "explicit_timeline": generate_timeline,
             "no_jet_reference": generate_reference,
             "pulse_singlejet": generate_pulse,
             "step_singlejet": generate_step,

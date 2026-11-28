@@ -182,6 +182,9 @@ def _resolve_case_relative_path(case_path: Path, value: str | Path) -> Path:
     case_relative = case_path / path
     if case_relative.exists():
         return case_relative
+    project_relative = Path(__file__).resolve().parents[2] / path
+    if project_relative.exists():
+        return project_relative
     return path
 
 
@@ -200,7 +203,7 @@ def _configured_mapping_path(
         configured = manifest["star"].get(key)
     if isinstance(configured, str) and configured:
         return _resolve_case_relative_path(case_path, configured)
-    return Path(default_path)
+    return _resolve_case_relative_path(case_path, default_path)
 
 
 def _empty_report(case_path: Path) -> dict[str, Any]:
@@ -425,6 +428,12 @@ def _check_star_csv_alignment(report: dict[str, Any], source_files: list[Path], 
     reference_times = [t for t in reference_times if t is not None]
     checked: list[str] = []
     for path in source_files:
+        # Checkpoint CSVs are partial snapshots, not full-run monitor exports.
+        # Keep them on disk as evidence; exclude only from full-run alignment.
+        if "checkpoints" in path.parts:
+            continue
+        if path.name == "checkpoint_index.csv":
+            continue
         if not path.exists() or path.name in {"timeseries.csv", "actuation_schedule.csv"}:
             continue
         try:

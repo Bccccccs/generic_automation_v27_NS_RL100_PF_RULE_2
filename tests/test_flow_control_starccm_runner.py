@@ -147,7 +147,7 @@ def test_build_flow_control_macro_uses_template_time_step_when_not_overridden(tm
 
     assert "static final double REQUESTED_TIME_STEP = 0.0;" in macro
     assert "REQUESTED_TIME_STEP > 0.0 ? REQUESTED_TIME_STEP : getTransientTimeStep(sim)" in macro
-    assert "if (REQUESTED_TIME_STEP > 0.0)" in macro
+    assert "if (REQUESTED_TIME_STEP > 0.0 || USE_SCHEDULE_TIME_STEPS)" in macro
     assert "private double getTransientTimeStep" in macro
 
 

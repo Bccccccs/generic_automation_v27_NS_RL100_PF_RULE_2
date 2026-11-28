@@ -9,13 +9,14 @@
   6. 时间窗口必须连续（t_start 等于上一行的 t_end）
   7. JET_NN 值只能是 0 或 1
   8. JET=0 时对应的 massflow 必须为 0
-  9. JET=1 时对应的 massflow 必须 > 0
+  9. JET=1 时对应的 massflow 必须 > 0，允许吸气时必须非零
   10. 活跃喷口数和总质量流量不超过上限
 """
 
 from __future__ import annotations
 
 import csv
+import math
 from pathlib import Path
 
 from ..excitation_patterns.common import MASSFLOW_COLUMNS
@@ -33,6 +34,7 @@ def validate_actuation_schedule_csv(
     n_jets: int = 24,
     max_active_jets: int | None = None,
     max_total_mass_flow: float | None = None,
+    allow_suction: bool = False,
 ) -> list[str]:
     """验证统一格式的 actuation_schedule.csv。
 
@@ -40,7 +42,8 @@ def validate_actuation_schedule_csv(
         path: CSV 文件路径。
         n_jets: 喷口数量（默认 24）。
         max_active_jets: 每窗口最大允许活跃喷口数。
-        max_total_mass_flow: 每窗口最大允许总质量流量。
+        max_total_mass_flow: 每窗口最大允许质量流量幅值之和。
+        allow_suction: 允许负值表示吸气。
 
     Returns:
         错误字符串列表，空列表表示验证通过。
@@ -99,12 +102,16 @@ def validate_actuation_schedule_csv(
                 continue
             if jet_value not in (0, 1):
                 errors.append(f"row {row_idx} {jet_column} must be 0 or 1")
+            if not math.isfinite(massflow_value):
+                errors.append(f"row {row_idx} {massflow_column} must be finite")
+                continue
             if jet_value == 0 and abs(massflow_value) > 1e-12:
                 errors.append(f"row {row_idx} {jet_column}=0 requires {massflow_column}=0")
-            if jet_value == 1 and massflow_value <= 0:
-                errors.append(f"row {row_idx} {jet_column}=1 requires {massflow_column}>0")
+            if jet_value == 1 and (massflow_value == 0 or (massflow_value < 0 and not allow_suction)):
+                requirement = "!=0" if allow_suction else ">0"
+                errors.append(f"row {row_idx} {jet_column}=1 requires {massflow_column}{requirement}")
             active += jet_value
-            total_mass_flow += massflow_value
+            total_mass_flow += abs(massflow_value)
         if max_active_jets is not None and active > max_active_jets:
             errors.append(f"row {row_idx} active jets {active} exceed {max_active_jets}")
         if max_total_mass_flow is not None and total_mass_flow > max_total_mass_flow + 1e-12:

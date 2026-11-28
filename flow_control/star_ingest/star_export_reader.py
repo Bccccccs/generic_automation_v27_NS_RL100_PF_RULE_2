@@ -77,7 +77,7 @@ STAR_COLUMN_PATTERNS: dict[str, re.Pattern] = {
 # cmd_massflow_xx 是控制系统发出的质量流量指令,
 # actual_massflow_xx 是仿真计算返回的实际质量流量。项目标准将
 # “从喷口流入流场”定义为正；STAR 质量流量入口 report 可能按边界
-# 外法向输出负值，因此标准 actual_massflow 存储为非负的流量大小。
+# 外法向将喷气输出为负值。标准 actual_massflow 保留方向，喷气为正、吸气为负。
 #
 # 注意:STAR 中 JET01..JET24 是底部受力区域,不是喷气口;不能把 JET01
 # 这样的 STAR 边界名映射成算法侧 JET_01 开关列。

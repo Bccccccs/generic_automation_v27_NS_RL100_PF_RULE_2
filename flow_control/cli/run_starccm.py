@@ -29,7 +29,7 @@ from flow_control.adapters.starccm_runner import (
     FlowControlStarCCMRunner,
 )
 from flow_control.generator import generate_from_yaml
-from flow_control.sampling import resolve_schedule_time_step
+from flow_control.sampling import resolve_schedule_time_step, schedule_config_candidates
 from flow_control.slurm import preflight_slurm_allocation, resolve_slurm_allocation
 from flow_control.star_ingest.output_organizer import organize_ccm_outputs
 from flow_control.star_ingest.case_data_loader import current_git_commit
@@ -142,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument("--region", default="Region", help="Region containing STAR J01..J24 nozzle boundaries.")
+    parser.add_argument("--use-schedule-time-steps", action="store_true", help="Use each CSV row duration as its solver step, preserve absolute restart time and verify STAR time readback. Automatically enabled by explicit_timeline metadata.")
     parser.add_argument(
         "--time-step",
         type=float,
@@ -189,6 +190,8 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     # --- 行为控制 ---
+    parser.add_argument("--checkpoint-interval", type=float, default=0.0,
+        help="Save a restart .sim every N absolute physical seconds; keep the latest two completed checkpoints. Zero disables checkpoints.")
     parser.add_argument(
         "--non-strict-boundaries",
         action="store_true",
@@ -271,6 +274,15 @@ def main(argv: list[str] | None = None) -> int:
         schedule_path,
         explicit_time_step=args.time_step,
     )
+    use_schedule_time_steps = args.use_schedule_time_steps
+    for summary_path in schedule_config_candidates(schedule_path):
+        if summary_path.is_file():
+            summary = yaml.safe_load(summary_path.read_text(encoding="utf-8")) or {}
+            use_schedule_time_steps |= summary.get("use_schedule_time_steps") is True
+    if use_schedule_time_steps:
+        if args.time_step is not None:
+            parser.error("explicit schedule time steps cannot be overridden with --time-step")
+        solver_time_step, solver_time_step_source = None, "schedule_row_durations"
 
     # 运行 STAR-CCM+ 仿真，生成宏、运行计划和结果
     result = FlowControlStarCCMRunner().run(
@@ -291,6 +303,8 @@ def main(argv: list[str] | None = None) -> int:
             region_name=args.region,
             manifest_template_path=Path(args.manifest_template) if args.manifest_template else None,
             time_step=solver_time_step,
+            use_schedule_time_steps=use_schedule_time_steps,
+            checkpoint_interval=args.checkpoint_interval,
             report_names=_runtime_report_names(args.report),
             strict_boundaries=not args.non_strict_boundaries,
             save_result_sim=not args.no_save_result_sim,

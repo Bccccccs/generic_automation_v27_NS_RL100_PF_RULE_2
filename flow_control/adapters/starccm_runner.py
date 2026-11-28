@@ -82,6 +82,8 @@ class FlowControlStarCCMRunConfig:
     pod_key: str = ""
     region_name: str = "Region"
     time_step: float | None = None
+    use_schedule_time_steps: bool = False
+    checkpoint_interval: float = 0.0
     report_names: tuple[str, ...] = DEFAULT_FLOW_CONTROL_REPORT_NAMES
     strict_boundaries: bool = True
     save_result_sim: bool = True
@@ -112,6 +114,7 @@ class _ScheduleWindow:
     t_start: float
     t_end: float
     massflows: tuple[float, ...] = field(default_factory=tuple)
+    solver_time_step: float | None = None
 
     @property
     def duration(self) -> float:
@@ -135,6 +138,10 @@ class FlowControlStarCCMRunner:
 
         if config.num_cores < 1:
             raise ValueError(f"num_cores must be positive, got {config.num_cores}")
+        if config.use_schedule_time_steps and config.time_step is not None:
+            raise ValueError("schedule time steps cannot be combined with a scalar time_step")
+        if not math.isfinite(config.checkpoint_interval) or config.checkpoint_interval < 0:
+            raise ValueError("checkpoint interval must be finite and non-negative")
         machinefile_path = _resolve_and_validate_machinefile(
             config.machinefile_path,
             num_cores=config.num_cores,
@@ -193,9 +200,10 @@ class FlowControlStarCCMRunner:
             copied_schedule,
             runtime_plan_path,
             time_step=config.time_step,
+            use_schedule_time_steps=config.use_schedule_time_steps,
         )
 
-        windows = _read_schedule(copied_schedule)
+        windows = _read_schedule(copied_schedule, require_consistent_steps=config.use_schedule_time_steps)
         result_sim_path = output_dir / "flow_control_result.sim"
         timeseries_path = output_dir / "timeseries.csv"
         macro_path = output_dir / "FlowControlRunMacro.java"
@@ -205,6 +213,8 @@ class FlowControlStarCCMRunner:
                 output_dir=output_dir,
                 region_name=config.region_name,
                 time_step=config.time_step,
+                use_schedule_time_steps=config.use_schedule_time_steps,
+                checkpoint_interval=config.checkpoint_interval,
                 report_names=config.report_names,
                 strict_boundaries=config.strict_boundaries,
                 result_sim_path=result_sim_path if config.save_result_sim else None,
@@ -253,7 +263,7 @@ class FlowControlStarCCMRunner:
             _print_progress(f"validate-only 完成，Case: {case_dir}")
             return FlowControlStarCCMRunResult(macro_path, runtime_plan_path, log_path, tuple(command), timeseries_path=timeseries_path)
 
-        expected_steps = _schedule_solver_steps(windows, config.time_step)
+        expected_steps = _schedule_solver_steps(windows, config.time_step, use_schedule_time_steps=config.use_schedule_time_steps)
         runtime_manifest_path: Path | None = None
         if preflight_manifest_path is not None:
             runtime_manifest_path = output_dir / "case_manifest.yaml"
@@ -398,6 +408,8 @@ def build_flow_control_macro(
     output_dir: Path | None = None,
     region_name: str,
     time_step: float | None,
+    use_schedule_time_steps: bool = False,
+    checkpoint_interval: float = 0.0,
     report_names: tuple[str, ...],
     strict_boundaries: bool,
     result_sim_path: Path | None,
@@ -405,6 +417,13 @@ def build_flow_control_macro(
 ) -> str:
     if not windows:
         raise ValueError("actuation schedule must contain at least one row")
+    if not math.isfinite(checkpoint_interval) or checkpoint_interval < 0:
+        raise ValueError("checkpoint interval must be finite and non-negative")
+    if checkpoint_interval > 0:
+        for window in windows:
+            dt = window.solver_time_step if use_schedule_time_steps else time_step
+            if dt is None or dt <= 0 or not math.isclose(checkpoint_interval / dt, round(checkpoint_interval / dt), rel_tol=0, abs_tol=1e-7):
+                raise ValueError("checkpoint interval must be an integer multiple of each solver time step")
     if len(boundary_names) != len(JET_COLUMNS):
         raise ValueError(f"expected {len(JET_COLUMNS)} jet boundary names")
     bottom_boundary_names = [
@@ -430,7 +449,11 @@ import java.util.*;
 public class FlowControlRunMacro extends StarMacro {{
     static final String REGION_NAME = "{_java_literal(region_name)}";
     static final boolean STRICT_BOUNDARIES = {str(strict_boundaries).lower()};
+    static final boolean HAS_SUCTION = {str(any(value < 0 for window in windows for value in window.massflows)).lower()};
     static final double REQUESTED_TIME_STEP = {_java_float(effective_time_step)};
+    static final boolean USE_SCHEDULE_TIME_STEPS = {str(use_schedule_time_steps).lower()};
+    static final double CHECKPOINT_INTERVAL = {_java_float(checkpoint_interval)};
+    final ArrayList<File> savedCheckpoints = new ArrayList<File>();
     static final String OUTPUT_DIR = "{_java_literal(str(csv_output_dir.resolve()).replace(os.sep, '/'))}";
     static final String SCHEDULE_CSV_PATH = "{_java_literal(str((csv_output_dir / 'actuation_schedule.csv').resolve()).replace(os.sep, '/'))}";
     static final String RESULT_SIM_PATH = "{_java_literal(str(result_sim_path.resolve()).replace(os.sep, '/') if result_sim_path else '')}";
@@ -445,17 +468,29 @@ public class FlowControlRunMacro extends StarMacro {{
         outDir.mkdirs();
         writeTemplateSnapshot(sim, outDir);
         ScheduleData schedule = readSchedule(new File(normalizeStarPath(SCHEDULE_CSV_PATH)));
+        if (USE_SCHEDULE_TIME_STEPS) requirePhysicalTime(sim, schedule.tStart[0]);
         File csv = new File(outDir, "timeseries.csv");
         ensureActualMassFlowReports(sim);
         writeHeader(csv);
+        double nextCheckpoint = CHECKPOINT_INTERVAL > 0.0
+            ? (Math.floor((schedule.tStart[0] + 1e-10) / CHECKPOINT_INTERVAL) + 1) * CHECKPOINT_INTERVAL
+            : Double.POSITIVE_INFINITY;
         for (int window = 0; window < schedule.windowIds.length; window++) {{
             double duration = schedule.tEnd[window] - schedule.tStart[window];
-            double step = REQUESTED_TIME_STEP > 0.0 ? REQUESTED_TIME_STEP : getTransientTimeStep(sim);
+            double step = USE_SCHEDULE_TIME_STEPS ? schedule.solverDt[window]
+                : (REQUESTED_TIME_STEP > 0.0 ? REQUESTED_TIME_STEP : getTransientTimeStep(sim));
             if (step <= 0.0) {{
                 throw new RuntimeException("Non-positive time step at window " + schedule.windowIds[window]);
             }}
-            if (REQUESTED_TIME_STEP > 0.0) {{
+            if (REQUESTED_TIME_STEP > 0.0 || USE_SCHEDULE_TIME_STEPS) {{
                 setTransientTimeStep(sim, step);
+            }}
+            if (USE_SCHEDULE_TIME_STEPS) {{
+                requirePhysicalTime(sim, schedule.tStart[window]);
+                if (Math.abs(getTransientTimeStep(sim) - step) > 1e-12)
+                    throw new RuntimeException("STAR time-step readback mismatch");
+                if (Math.abs(duration / step - Math.rint(duration / step)) > 1e-7)
+                    throw new RuntimeException("Window duration is not an integer number of solver steps");
             }}
             for (int jet = 0; jet < BOUNDARY_NAMES.length; jet++) {{
                 applyMassFlow(sim, BOUNDARY_NAMES[jet], schedule.massflow[window][jet]);
@@ -470,6 +505,11 @@ public class FlowControlRunMacro extends StarMacro {{
                     schedule.tEnd[window],
                     schedule.tStart[window] + (stepIndex + 1) * step
                 );
+                if (USE_SCHEDULE_TIME_STEPS) {{
+                    requirePhysicalTime(sim, sampleTime);
+                    sampleTime = sim.getSolution().getPhysicalTime();
+                    sim.println("[flow_control] actual_time=" + sampleTime + " actual_dt=" + getTransientTimeStep(sim));
+                }}
                 appendRow(
                     sim,
                     csv,
@@ -480,6 +520,12 @@ public class FlowControlRunMacro extends StarMacro {{
                     step,
                     schedule.massflow[window]
                 );
+                if (CHECKPOINT_INTERVAL > 0.0 && sampleTime >= nextCheckpoint - 1e-8
+                    && sampleTime < schedule.tEnd[schedule.tEnd.length - 1] - 1e-8) {{
+                    requirePhysicalTime(sim, sampleTime);
+                    saveCheckpoint(sim, outDir, sampleTime);
+                    while (nextCheckpoint <= sampleTime + 1e-8) nextCheckpoint += CHECKPOINT_INTERVAL;
+                }}
             }}
             sim.println("[flow_control] completed window=" + schedule.windowIds[window]
                 + " csv=" + csv.getAbsolutePath());
@@ -491,10 +537,34 @@ public class FlowControlRunMacro extends StarMacro {{
         }}
     }}
 
+    private void saveCheckpoint(Simulation sim, File outDir, double physicalTime) {{
+        File directory = new File(outDir, "checkpoints");
+        directory.mkdirs();
+        File checkpoint = new File(directory, String.format(Locale.ROOT, "checkpoint_t_%.9f.sim", physicalTime));
+        if (checkpoint.exists()) throw new RuntimeException("Refusing to overwrite checkpoint " + checkpoint);
+        sim.saveState(normalizeStarPath(checkpoint.getAbsolutePath()));
+        if (!checkpoint.isFile() || checkpoint.length() == 0) throw new RuntimeException("Checkpoint not written: " + checkpoint);
+        File index = new File(directory, "checkpoint_index.csv");
+        boolean header = !index.exists();
+        try (PrintWriter writer = new PrintWriter(new FileWriter(index, true))) {{
+            if (header) writer.println("physical_time,solver_dt_s,file,size_bytes");
+            writer.println(physicalTime + "," + getTransientTimeStep(sim) + "," + checkpoint.getName() + "," + checkpoint.length());
+        }} catch (IOException error) {{
+            throw new RuntimeException("Cannot record completed checkpoint", error);
+        }}
+        savedCheckpoints.add(checkpoint);
+        while (savedCheckpoints.size() > 2) {{
+            File old = savedCheckpoints.remove(0);
+            if (!old.delete()) throw new RuntimeException("Cannot remove superseded checkpoint " + old);
+        }}
+        sim.println("[flow_control] checkpoint saved actual_time=" + physicalTime + " file=" + checkpoint.getAbsolutePath());
+    }}
+
     static class ScheduleData {{
         int[] windowIds;
         double[] tStart;
         double[] tEnd;
+        double[] solverDt;
         double[][] massflow;
     }}
 
@@ -568,6 +638,7 @@ public class FlowControlRunMacro extends StarMacro {{
         ArrayList<Integer> windowIds = new ArrayList<Integer>();
         ArrayList<Double> tStart = new ArrayList<Double>();
         ArrayList<Double> tEnd = new ArrayList<Double>();
+        ArrayList<Double> solverDt = new ArrayList<Double>();
         ArrayList<double[]> massflow = new ArrayList<double[]>();
         try {{
             BufferedReader reader = new BufferedReader(new FileReader(csv));
@@ -616,9 +687,12 @@ public class FlowControlRunMacro extends StarMacro {{
                     windowIds.add(Integer.valueOf(parsedWindowId));
                     tStart.add(Double.valueOf(parsedStart));
                     tEnd.add(Double.valueOf(parsedEnd));
+                    solverDt.add(Double.valueOf(parsedEnd - parsedStart));
                     massflow.add(row);
                 }} else {{
                     int last = windowIds.size() - 1;
+                    if (USE_SCHEDULE_TIME_STEPS && Math.abs(parsedEnd - parsedStart - solverDt.get(last)) > 1e-12)
+                        throw new RuntimeException("Solver time step changes inside window " + parsedWindowId);
                     if (Math.abs(parsedStart - tEnd.get(last).doubleValue()) > 1.0e-12) {{
                         throw new RuntimeException("physical time is not continuous inside window " + parsedWindowId);
                     }}
@@ -643,11 +717,13 @@ public class FlowControlRunMacro extends StarMacro {{
         data.windowIds = new int[windowIds.size()];
         data.tStart = new double[tStart.size()];
         data.tEnd = new double[tEnd.size()];
+        data.solverDt = new double[solverDt.size()];
         data.massflow = new double[massflow.size()][];
         for (int i = 0; i < windowIds.size(); i++) {{
             data.windowIds[i] = windowIds.get(i).intValue();
             data.tStart[i] = tStart.get(i).doubleValue();
             data.tEnd[i] = tEnd.get(i).doubleValue();
+            data.solverDt[i] = solverDt.get(i).doubleValue();
             data.massflow[i] = massflow.get(i);
         }}
         return data;
@@ -710,6 +786,9 @@ public class FlowControlRunMacro extends StarMacro {{
             sim.println("WARNING: " + message + " Skipping mass-flow update.");
             return;
         }}
+        if (HAS_SUCTION && !(boundary.getBoundaryType() instanceof MassFlowBoundary)) {{
+            throw new RuntimeException("Suction requires an existing MassFlowBoundary: " + boundaryName);
+        }}
         try {{
             ensureMassFlowBoundary(boundary, boundaryName);
             MassFlowRateProfile profile = boundary.getValues().get(MassFlowRateProfile.class);
@@ -725,7 +804,9 @@ public class FlowControlRunMacro extends StarMacro {{
 
     private void ensureMassFlowBoundary(Boundary boundary, String requestedName) {{
         try {{
-            boundary.setBoundaryType(MassFlowBoundary.class);
+            if (!(boundary.getBoundaryType() instanceof MassFlowBoundary)) {{
+                boundary.setBoundaryType(MassFlowBoundary.class);
+            }}
         }} catch (Exception e) {{
             throw new RuntimeException(
                 "Failed to set boundary '" + requestedName + "' / '"
@@ -842,6 +923,12 @@ public class FlowControlRunMacro extends StarMacro {{
         return names.toString();
     }}
 
+    private void requirePhysicalTime(Simulation sim, double expected) {{
+        double actual = sim.getSolution().getPhysicalTime();
+        if (!Double.isFinite(actual) || Math.abs(actual - expected) > 1e-8)
+            throw new RuntimeException("Absolute physical time mismatch: expected=" + expected + " actual=" + actual);
+    }}
+
     private void setTransientTimeStep(Simulation sim, double step) {{
         try {{
             ImplicitUnsteadySolver solver =
@@ -850,6 +937,7 @@ public class FlowControlRunMacro extends StarMacro {{
                 solver.getTimeStep().setValue(step);
             }}
         }} catch (Exception e) {{
+            if (USE_SCHEDULE_TIME_STEPS) throw new RuntimeException("Failed to set STAR time step", e);
             sim.println("WARNING: transient time-step update skipped: " + e.getMessage());
         }}
     }}
@@ -935,7 +1023,10 @@ public class FlowControlRunMacro extends StarMacro {{
             String reportName = ACTUAL_MASSFLOW_REPORT_NAMES[jet];
             try {{
                 Report existing = findReport(sim, reportName);
-                if (existing instanceof MassFlowReport) continue;
+                if (existing instanceof MassFlowReport) {{
+                    ((MassFlowReport) existing).getParts().setObjects(new NeoObjectVector(new Object[] {{boundary}}));
+                    continue;
+                }}
                 throw new RuntimeException("Report '" + reportName + "' exists but is not a MassFlowReport");
             }} catch (RuntimeException missing) {{
                 if (!missing.getMessage().startsWith("report not found:")) throw missing;
@@ -1139,7 +1230,7 @@ public class FlowControlRunMacro extends StarMacro {{
 """
 
 
-def _read_schedule(path: Path) -> list[_ScheduleWindow]:
+def _read_schedule(path: Path, *, require_consistent_steps: bool = False) -> list[_ScheduleWindow]:
     with path.open("r", encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
     if not rows:
@@ -1173,11 +1264,14 @@ def _read_schedule(path: Path) -> list[_ScheduleWindow]:
                     t_start=t_start,
                     t_end=t_end,
                     massflows=massflows,
+                    solver_time_step=t_end - t_start,
                 )
             )
             continue
 
         previous = windows[-1]
+        if require_consistent_steps and abs(t_end - t_start - previous.solver_time_step) > 1e-12:
+            raise ValueError("time step changes inside an action window; split the window")
         if abs(t_start - previous.t_end) > 1.0e-12:
             raise ValueError(f"row {fallback_idx} is not contiguous inside window_id {window_id}")
         if any(abs(current - expected) > 1.0e-12 for current, expected in zip(massflows, previous.massflows)):
@@ -1187,6 +1281,7 @@ def _read_schedule(path: Path) -> list[_ScheduleWindow]:
             t_start=previous.t_start,
             t_end=t_end,
             massflows=previous.massflows,
+            solver_time_step=previous.solver_time_step,
         )
     return windows
 
@@ -1540,6 +1635,9 @@ def _runtime_execution_manifest(
         "mpi_driver": config.mpi_driver,
         "region": config.region_name,
         "time_step": config.time_step,
+        "use_schedule_time_steps": config.use_schedule_time_steps,
+        "checkpoint_interval": config.checkpoint_interval,
+        "checkpoint_retention": 2,
         "total_steps": total_steps,
         "command": list(command),
         "runtime_log": str(log_path),
@@ -1550,7 +1648,9 @@ def _runtime_execution_manifest(
     return runtime
 
 
-def _schedule_solver_steps(windows: list[_ScheduleWindow], time_step: float | None) -> int | None:
+def _schedule_solver_steps(windows: list[_ScheduleWindow], time_step: float | None, *, use_schedule_time_steps: bool = False) -> int | None:
+    if use_schedule_time_steps:
+        return sum(int(round(window.duration / window.solver_time_step)) for window in windows)
     if time_step is None or time_step <= 0.0:
         return None
     return sum(max(1, int(round(window.duration / time_step))) for window in windows)

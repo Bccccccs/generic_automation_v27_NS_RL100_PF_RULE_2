@@ -163,12 +163,18 @@ def read_star_runtime_metadata(log_path: Path) -> dict[str, Any]:
 
     regions: list[dict[str, Any]] = []
     mesh_pattern = re.compile(
-        r"^\s*(?P<name>.*?)\s+\(index\s+(?P<index>\d+)\):\s+"
+        r"\s*(?P<name>.*?)\s+\(index\s+(?P<index>\d+)\):\s+"
         r"(?P<cells>\d+)\s+cells,\s+(?P<faces>\d+)\s+faces,\s+"
-        r"(?P<vertices>\d+)\s+verts\.\s*$",
-        re.MULTILINE,
+        r"(?P<vertices>\d+)\s+verts\.\s*",
     )
-    for match in mesh_pattern.finditer(text):
+    for line in text.splitlines():
+        # Solver iteration rows contain long runs of spaces. Only try the
+        # connectivity pattern on lines with the STAR region marker.
+        if "(index" not in line or "verts." not in line:
+            continue
+        match = mesh_pattern.fullmatch(line)
+        if match is None:
+            continue
         regions.append(
             {
                 "index": int(match.group("index")),

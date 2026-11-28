@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import yaml
+
 from flow_control.sampling import SAMPLE_OWNERSHIP_AUTO, SAMPLE_OWNERSHIP_MODES
 from flow_control.star_ingest.output_organizer import organize_ccm_outputs
 
@@ -71,6 +73,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Target standard case directory; omit to enter it interactively.",
     )
     parser.add_argument("--force", action="store_true", help="Allow overwriting generated files in the target case.")
+    parser.add_argument("--manifest", type=Path, help="Explicit manifest with actual template/surface provenance to preserve while organizing.")
     parser.add_argument(
         "--sample-ownership",
         default=SAMPLE_OWNERSHIP_AUTO,
@@ -107,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
         output_dir=output_dir,
         star_output_dir=star_output_dir,
         overwrite=overwrite,
+        manifest=yaml.safe_load(args.manifest.read_text(encoding="utf-8")) if args.manifest else None,
         sample_ownership=args.sample_ownership,
     )
     print(f"case_dir: {result['case_dir']}")

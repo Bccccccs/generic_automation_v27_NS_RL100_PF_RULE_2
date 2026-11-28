@@ -185,3 +185,17 @@ python -m pytest -q tests/test_b53_dataset.py tests/test_b54_from_b53.py # 部�
 | Slurm `OUT_OF_MEMORY` | 看 `sacct` 的 MaxRSS；海光集群按 CPU 数（3.8 GB/核）申请内存 |
 | B53 `REFERENCE_TIME_MISMATCH` | 参考算例时间步或时长与数据 Case 不一致 |
 | STAR 2606 报 `No module named starccm.__main__` | 仓库 `starccm/` 包遮蔽；`cd` 到 Case 目录再用绝对路径运行，见 [`GPU.md`](GPU.md) 2.2 |
+
+### Task B 自动恢复
+
+`taskB-collect --auto-recover`根据已核实的 STAR 退出码和应用日志判定是否恢复，默认未启用。`--max-retries 5 --max-total-retries 20 --max-no-progress 2 --retry-delay 600`限制重试和冷却。每次重试使用新目录，从保存索引匹配的最新断点续算。用`--after-unit`和`--previous-out`可等待现有队列故障后接管，人工停止或正常完成不触发恢复。
+
+采数结束后，`taskB-collect` 默认并行整理和质检4个工况，可用 `--organize-workers` 调整。已完成采数的批次可用 `--organize-only` 在新目录处理已有原始数据。传入 `--previous-out` 可链接旧目录中整理及质检均通过的完整产物，其他工况在新目录输出。实时进度见 `collection_state.json`，失败工况见 `organization_failures.json`。整理会校验终段退出状态、结果快照存在及完整原始时序，不重复计算最终 `.sim` 快照哈希。科学验收单独完成。
+
+2026-11-11 修订：自动恢复也匹配 STAR 退出32且同时有 CUDA 702 启动超时与 AmgX_default_comm 日志的故障。
+
+2026-11-19 增加 STAR 退出1的恢复条件。除已支持的 AMGX Thrust failure，现也识别 `AmgX_default_comm` 的 `MPI_ABORT`（MPI Errorcode 1）后出现的 Java Broken pipe 或 `ClientServerObject.getProperties()` 空指针。两条日志按出现顺序匹配。故障分类使用应用日志，内核 Xid 需另行核实。
+
+先用 `python scripts/workflow.py taskB-collect --help` 查看参数。传入已有批次目录 `--batch`、工况计划 JSON `--plan` 和新运行目录 `--out`。计划中的每个工况应有动作表及记录 STAR 参数的 `command_context.env`。默认只盘点，实际采数需显式加 `--execute`，自动恢复还需 `--auto-recover`。采数针对 Linux 双 NVIDIA GPU 队列，启动前核对 GPU 空闲及功耗上限。
+
+STAR 默认由队列每 0.1 物理秒保存断点。查阅 `raw_star/checkpoints/checkpoint_index.csv` 核对保存时间和文件大小。实时恢复进度见 `collection_state.json`，重试次数见 `recovery_counters.json`。

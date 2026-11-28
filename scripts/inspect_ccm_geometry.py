@@ -47,6 +47,7 @@ public class InspectCcmGeometry extends StarMacro {
     ArrayList<Report> temporary = new ArrayList<Report>();
     Report areaReport;
     Report[] centroid = new Report[3];
+    Report[] normal = new Report[3];
     Report[] lower = new Report[3];
     Report[] upper = new Report[3];
     UserFieldFunction one;
@@ -96,6 +97,12 @@ public class InspectCcmGeometry extends StarMacro {
                 component = axis;
             }
             centroid[i] = makeReport("star.base.report.AreaAverageReport", component);
+            if (__NORMALS__) {
+                UserFieldFunction direction = sim.getFieldFunctionManager().createFieldFunction();
+                direction.setFunctionName("fc_inspect_unit_face_normal_" + i);
+                direction.setDefinition("$$Area[" + i + "] / mag($$Area)");
+                normal[i] = makeReport("star.base.report.AreaAverageReport", direction);
+            }
             lower[i] = makeReport("star.base.report.MinReport", component);
             upper[i] = makeReport("star.base.report.MaxReport", component);
         }
@@ -186,6 +193,10 @@ public class InspectCcmGeometry extends StarMacro {
                 double[] c = new double[3];
                 for (int i = 0; i < 3; i++) { setParts(centroid[i], part); c[i] = value(centroid[i]); }
                 w.println(indent + "centroid_m: [" + num(c[0]) + ", " + num(c[1]) + ", " + num(c[2]) + "]");
+                if (__NORMALS__) {
+                    for (int i = 0; i < 3; i++) { setParts(normal[i], part); c[i] = value(normal[i]); }
+                    w.println(indent + "mean_face_normal: [" + num(c[0]) + ", " + num(c[1]) + ", " + num(c[2]) + "]");
+                }
             }
             double[] lo = new double[3];
             double[] hi = new double[3];
@@ -203,6 +214,7 @@ public class InspectCcmGeometry extends StarMacro {
     private void setParts(Object report, Object part) {
         Object parts = call(report, "getParts");
         call(parts, "setQuery", (Object) null);
+        if (call(parts, "setObjects", new NeoObjectVector(new Object[] {part})) != FAILED) return;
         ArrayList<Object> list = new ArrayList<Object>();
         list.add(part);
         if (call(parts, "setObjects", list) != FAILED) return;
@@ -377,7 +389,8 @@ def run_inspection(args: argparse.Namespace) -> Path:
     log = out_dir / "inspect_ccm_geometry.log"
     macro = out_dir / "InspectCcmGeometry.java"
     result.unlink(missing_ok=True)
-    macro.write_text(MACRO.replace("__OUT_PATH__", result.as_posix()), encoding="utf-8")
+    source = MACRO.replace("__NORMALS__", "true" if getattr(args, "normals", False) else "false")
+    macro.write_text(source.replace("__OUT_PATH__", result.as_posix()), encoding="utf-8")
     command = [args.starccm]
     if args.np > 1:
         command += ["-np", str(args.np)]
@@ -521,6 +534,7 @@ def main() -> int:
     run.add_argument("--out-dir", type=Path, default=Path("runs/_geometry"))
     run.add_argument("--starccm", default="starccm+")
     run.add_argument("--np", type=int, default=1)
+    run.add_argument("--normals", action="store_true", help="同时测量面积加权的网格面单位法向")
     run.add_argument("--star-arg", action="append", help="额外 starccm+ 参数，可重复")
     report = sub.add_parser("analyze", help="分析导出的 YAML，输出 Markdown")
     report.add_argument("inspection", type=Path)

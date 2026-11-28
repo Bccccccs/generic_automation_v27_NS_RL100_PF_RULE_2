@@ -52,6 +52,7 @@ class FlowControlStarCCMAdapter:
         schedule_path: str | Path,
         *,
         time_step: float | None = None,
+        use_schedule_time_steps: bool = False,
     ) -> StarCCMCommandPlan:
         """读取 actuation_schedule.csv 并返回扁平化的运行时计划。
 
@@ -68,6 +69,7 @@ class FlowControlStarCCMAdapter:
             rows,
             schedule_path=path,
             time_step=time_step,
+            use_schedule_time_steps=use_schedule_time_steps,
         )
 
     def write_runtime_plan(
@@ -76,6 +78,7 @@ class FlowControlStarCCMAdapter:
         output_path: str | Path | None = None,
         *,
         time_step: float | None = None,
+        use_schedule_time_steps: bool = False,
     ) -> Path:
         """读取激励计划并写入运行时计划 JSON 文件。
 
@@ -90,7 +93,7 @@ class FlowControlStarCCMAdapter:
             写入的运行时计划文件路径。
         """
         schedule = Path(schedule_path)
-        plan = self.plan_from_schedule_csv(schedule, time_step=time_step)
+        plan = self.plan_from_schedule_csv(schedule, time_step=time_step, use_schedule_time_steps=use_schedule_time_steps)
         destination = Path(output_path) if output_path is not None else schedule.parent / "starccm_runtime_plan.json"
         plan.write_json(destination)
         return destination
@@ -101,6 +104,7 @@ class FlowControlStarCCMAdapter:
         *,
         schedule_path: str | Path | None = None,
         time_step: float | None = None,
+        use_schedule_time_steps: bool = False,
     ) -> StarCCMCommandPlan:
         """将激励计划行翻译为 STAR-CCM+ 的一个有序命令计划。
 
@@ -122,6 +126,16 @@ class FlowControlStarCCMAdapter:
         if not raw_schedule_rows:
             raise ValueError("actuation schedule must contain at least one row")
         schedule_rows = self._group_schedule_rows(raw_schedule_rows)
+        row_steps: dict[int, float] = {}
+        if use_schedule_time_steps:
+            if time_step is not None:
+                raise ValueError("schedule time steps cannot be combined with a scalar time_step")
+            for index, row in enumerate(raw_schedule_rows):
+                key = self._window_id(row, index)
+                dt = self._window_duration(row)
+                if key in row_steps and abs(row_steps[key] - dt) > 1e-12:
+                    raise ValueError("time step changes inside an action window; split the window")
+                row_steps[key] = dt
 
         commands: list[StarCCMCommand] = []
         window_ids: list[int] = []
@@ -137,7 +151,7 @@ class FlowControlStarCCMAdapter:
                 jet_commands,
                 window_id=window_id,
                 duration=duration,
-                time_step=time_step,
+                time_step=row_steps[window_id] if use_schedule_time_steps else time_step,
             )
             commands.extend(window_plan.commands)
             window_ids.append(window_id)
@@ -155,6 +169,7 @@ class FlowControlStarCCMAdapter:
             "window_ids": window_ids,
             "active_jets": sorted(active_jets),
             "command_source": "cmd_massflow_columns",  # 命令来源：质量流量列
+            "use_schedule_time_steps": use_schedule_time_steps,
         }
         if physical_times:
             metadata["physical_time_start"] = physical_times[0]

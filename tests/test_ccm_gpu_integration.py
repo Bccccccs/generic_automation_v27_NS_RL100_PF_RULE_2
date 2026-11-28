@@ -381,6 +381,12 @@ def test_workflow_dispatch_table_includes_residual_training():
     spec.loader.exec_module(module)
 
     assert set(module.COMMANDS) == {
+        "taskB-collect",
+        "taskB-inspect",
+        "taskB-prepare",
+        "taskB-record-exit",
+        "taskB-sequence",
+        "taskB-shorten-periodic",
         "actions",
         "mock",
         "ccm",

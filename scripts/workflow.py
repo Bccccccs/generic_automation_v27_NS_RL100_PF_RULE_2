@@ -12,6 +12,42 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 
+def _taskb_prepare(argv: list[str]) -> int:
+    from flow_control.cli.taskb_prepare import main
+
+    return main(argv)
+
+
+def _taskb_inspect(argv: list[str]) -> int:
+    from flow_control.cli.taskb_inspect import main
+
+    return main(argv)
+
+
+def _taskb_shorten_periodic(argv: list[str]) -> int:
+    from flow_control.cli.taskb_revision import main
+
+    return main(argv)
+
+
+def _taskb_collect(argv: list[str]) -> int:
+    from flow_control.cli.taskb_collect import main
+
+    return main(argv)
+
+
+def _taskb_sequence(argv: list[str]) -> int:
+    from flow_control.cli.taskb_sequence import main
+
+    return main(argv)
+
+
+def _taskb_record_exit(argv: list[str]) -> int:
+    from flow_control.cli.taskb_record_exit import main
+
+    return main(argv)
+
+
 def _actions(argv: list[str]) -> int:
     from flow_control.generator.schedule_generator import main
 
@@ -89,6 +125,12 @@ def _evaluate_probabilistic_rom(argv: list[str]) -> int:
 
 
 COMMANDS: dict[str, tuple[str, Callable[[list[str]], int]]] = {
+    "taskB-shorten-periodic": ("在新目录准备2秒周期工况及队列修订，不启动求解", _taskb_shorten_periodic),
+    "taskB-collect": ("复用完整结果与索引断点；先采数后合并，失败停止", _taskb_collect),
+    "taskB-record-exit": ("记录systemd服务退出结果/信号；不改写GPU证据", _taskb_record_exit),
+    "taskB-sequence": ("当前初态家族串行采数；前缀和先导验收后推进，失败停止", _taskb_sequence),
+    "taskB-inspect": ("导出新模板物理模型/区域/初场清单；默认只生成只读宏", _taskb_inspect),
+    "taskB-prepare": ("准备 Task B 全部动作、配对关系与离线 dry-run；不启动求解", _taskb_prepare),
     "train-probabilistic-rom": ("本地训练 B56 概率集成模型", _train_probabilistic_rom),
     "evaluate-probabilistic-rom": ("离线评估 B56 并比较基线", _evaluate_probabilistic_rom),
     "train-residual-rom": ("训练 B54 ARX 的非线性残差网络并独立验证", _train_residual_rom),
