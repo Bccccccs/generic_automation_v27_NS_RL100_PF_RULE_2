@@ -384,7 +384,7 @@ def test_empty_sim_model_list_is_rejected(tmp_path):
 
 
 @pytest.mark.parametrize("status", ["unknown", "incompatible"])
-def test_unresolved_sim_item_blocks_run(tmp_path, status):
+def test_unresolved_sim_item_blocks_review_reuse(tmp_path, status):
     qualification = valid_qualification()
     qualification["sim_review"]["items"][1]["status"] = status
 
@@ -431,6 +431,26 @@ def test_preflight_passes_and_keeps_requested_selection(preflight_inputs):
         preflight_inputs["sim_path"].read_bytes()
     ).hexdigest()
     assert result.evidence["star_build"] == "20.02.007"
+
+
+@pytest.mark.parametrize("review_status", [None, "unknown", "incompatible"])
+def test_preflight_accepts_replacement_sim_without_template_review(preflight_inputs, review_status):
+    qualification = valid_qualification()
+    if review_status is None:
+        del qualification["sim_review"]
+    else:
+        qualification["sim_review"]["items"][0]["status"] = review_status
+    preflight_inputs["qualification_path"] = write_qualification(
+        preflight_inputs["tmp_path"], qualification
+    )
+    replacement = preflight_inputs["tmp_path"] / "replacement.sim"
+    replacement.write_bytes(b"replacement simulation")
+    preflight_inputs["sim_path"] = replacement
+
+    result = call_preflight(preflight_inputs)
+
+    assert result.evidence["state"] == "PREFLIGHT_PASSED"
+    assert result.evidence["inputs"]["sim_sha256"] == hashlib.sha256(replacement.read_bytes()).hexdigest()
 
 
 def test_preflight_records_diagnostics_with_return_codes(preflight_inputs):

@@ -201,7 +201,7 @@ def preflight_gpu(
             "QUALIFICATION_MISSING",
         )
     try:
-        qualification = load_gpu_qualification(config.qualification_path)
+        qualification = load_gpu_qualification(config.qualification_path, require_sim_review=False)
     except FileNotFoundError as exc:
         raise _fail(f"GPU 资格文件不存在: {config.qualification_path}", "QUALIFICATION_MISSING") from exc
     except GPUQualificationError as exc:

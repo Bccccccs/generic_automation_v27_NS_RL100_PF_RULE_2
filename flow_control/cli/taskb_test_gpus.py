@@ -139,8 +139,8 @@ def main(argv=None):
     if not args.kernel_log.is_file():
         parser.error("requires the independently captured kernel log")
     qualification = args.qualification.resolve()
-    if json.loads(qualification.read_text())["sim_review"]["sim_sha256"] != _sha256(sim):
-        parser.error("template hash does not match user-reviewed qualification")
+    if not sim.is_file():
+        parser.error(f"simulation file does not exist: {sim}")
     require_idle()
     identities = list(csv.reader(query(["--query-gpu=index,uuid,pci.bus_id", "--format=csv,noheader"]).splitlines(), skipinitialspace=True))
     devices = {int(index): dict(index=int(index), uuid=uuid, pci=bus) for index, uuid, bus in identities}

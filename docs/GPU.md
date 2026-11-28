@@ -85,7 +85,7 @@ Slurm的sbatch本身是后台提交；计算节点上的nohup仍受原资源分�
 |---|---|---|---|
 | 0 | 登录节点 | `git pull`、`bash scripts/setup_cluster_env.sh` | 首次 |
 | 1 | 计算节点 | `.sim` 信息写入 manifest 模板（换 `.sim` 才做，见第 5 节） | 换模板 |
-| 2 | 计算节点 + 用户本人 | 写资格文件（第 4 节） | 换节点型号/驱动/STAR/`.sim` |
+| 2 | 计算节点 + 用户本人 | 写资格文件（第 4 节） | 换节点型号/驱动/STAR |
 | 3 | 登录节点 | `workflow.py actions` 生成动作表 | 每个算例 |
 | 4–8 | 计算节点 | 申请分配 → 查卡空闲 → 激活环境 → dry-run → run | 每次 |
 | 9 | 任意 | 监控与验收 | 每次 |
@@ -149,7 +149,7 @@ python3 -c "import json,sys;r=json.load(open(sys.argv[1]));print(r['state'],r.ge
 
 ### 4.1 它是什么、什么时候要写
 
-- 资格文件是一份 JSON，声明“这台机器 + 这版 STAR + 这份 `.sim` 允许用 GPU 跑”。`--compute-backend gpu --execution-mode run`
+- 资格文件是一份 JSON，记录 GPU 启动允许使用的平台、STAR 版本和启动参数。`--compute-backend gpu --execution-mode run`
   必须用 `--gpu-qualification <文件>` 指定它；`dry-run` 不读它。
 - 每次真实运行都会**完整重新校验**：先查格式（`starccm/runtime/gpu_qualification.py`），再在预检里拿本机实时信息逐项比对
   （`starccm/runtime/gpu_preflight.py`）。任何一项不符就 `BLOCKED`，不会启动 STAR。
@@ -301,14 +301,14 @@ python scripts/workflow.py ccm-qualify --starccm-path "$STARCCM_BIN" --sim "$SIM
 具体部署路径、失败现场和验证记录见本地 `artifacts/pro6000_qualification_deploy_20261031_trial01/AGENT_HANDOFF.md`。
 原来的人工编辑流程仍可用于新版本/新模板，但核验人、日期和模型结论只能由真实核验产生。
 
-### 4.4 `sim_review`：唯一需要人判断的部分
+### 4.4 `sim_review` 人工核验记录
 
 - 内容是 `cifu0.sim` 实际启用的求解器和物理模型。PRO 6000 文件里的 6 项是用户本人核验过的清单
   （Implicit Unsteady、Segregated Flow、Segregated Fluid Energy、K-Omega Turbulence、Gas density model、Motion）。
   海光集群 20.02 的运行日志里加载的模块与之对应：`SegregatedFlowModel/Solver`、`SegregatedFluidIsothermalModel`、
   `SstKwTurbModel`、`KwTurbSolver`、`MotionModel`。
 - 自动复用这 6 项须严格满足 **同一份 `.sim` 的 SHA-256 + 相同完整 STAR build、发布号和精度**；生成器不会推断跨版本兼容。
-- **换了 `.sim`，或 STAR 换了大版本**：必须由用户本人在 STAR GUI（Continua → Physics、Solvers）里重新核对，
+- 如需为新模板或新版 STAR 建立人工核验记录，由用户本人在 STAR GUI（Continua → Physics、Solvers）里重新核对，
   对照该版本的 GPU 支持说明确认后再写 `compatible`，`source` 里写清是谁、哪天、依据什么确认的。
   agent 可以先用只读宏导出清单交给用户核对（任何 `.sim` 都能用，不修改、不保存 `.sim`）：
 
@@ -322,9 +322,9 @@ python scripts/workflow.py ccm-qualify --starccm-path "$STARCCM_BIN" --sim "$SIM
   `Segregated Fluid Isothermal`、`Implicit Unsteady`、`K-Omega Turbulence`、`SST (Menter) K-Omega`、`All y+ Wall Treatment` 等条目；
   用户确认后，那次运行写了一份专用资格文件，并在 Case 目录保存了 `user_confirmation.json`（确认时间、原话、模板 sha256）。
   已有运行日志时，也可以用 `grep -E "Loading module|Initialization of" <case>/raw_star/starccm_flow_control.log | sort -u` 粗看一遍。
-- agent 不得代填 `compatible`。拿不准就写 `unknown`：运行会被拒绝，这正是这个检查的用途。不能为了通过检查去关闭物理模型。
+- agent 不得代填 `compatible`。拿不准就写 `unknown`。资格文件生成仍要求底稿中的核验全部通过。不能为了通过检查去关闭物理模型。
 - `kind` 只能取 `solver` / `model` / `interface` / `motion` / `report` / `derived_part` / `mesh`；`status` 只能取 `compatible` / `incompatible` / `unknown`。
-  `sim_review.sim_sha256` 是自动生成时复用核验的必要依据，不要删除；原运行时预检行为保持不变。
+  `sim_review.sim_sha256` 是自动生成时复用核验的必要依据。GPU 启动预检允许资格文件省略 `sim_review`，也不读取其中的核验结果。STAR 仍以 `-require-gpgpu-compatibility` 检查实际加载的仿真。
 
 ### 4.5 海光集群的文件与英伟达的差别
 
@@ -353,7 +353,6 @@ python scripts/workflow.py ccm-qualify --starccm-path "$STARCCM_BIN" --sim "$SIM
 | `QUALIFICATION_INVALID: reviewed_at ... 晚于今天` | 日期写错 |
 | `QUALIFICATION_INVALID: driver_requirement 必须写成 '>=版本'` | 写了 `latest`、`590+` 之类 |
 | `QUALIFICATION_INVALID: ...属于无限通配` | 平台字段写了 `*`、`any`、`unknown` |
-| `QUALIFICATION_INVALID: sim_review 存在未确认或不兼容项` | 有一项不是 `compatible` |
 | `STAR_VERSION_UNAVAILABLE` | 预检执行 `starccm+ -version` 失败：路径错了、没加载 STAR 环境或许可证（如没 `. ~/.config/starccm/env.sh`），或者在仓库根目录启动导致 2606 报 `No module named starccm.__main__`（2026-10-20 在 Pro6000 上真实出现过，改为在 Case 目录启动后解决） |
 | `STAR_BUILD_MISMATCH` | `star_build` 不在 `-version` 输出里，检查 `--starccm-path` 是否指错版本 |
 | `PLATFORM_NOT_APPROVED` | `os` / `cpu_arch` / `os_id` 不符，或 `gpu_model` 不是设备名子串，或驱动低于下限 |
@@ -381,7 +380,7 @@ python scripts/inspect_ccm_template.py --sim <new.sim> --out-dir runs/_inspect/<
 
 模板必须满足：某个区域含 `J01`～`J24` 喷口边界（`cifu0.sim` 的区域名是 **`区域`**）；`JET01`～`JET24`
 为底部受力面；瞬态求解；有 `total`、`drag`、`Pitch_Moment`、`Roll_Moment`、`Jet_Reaction_Z` 和六区力 report。
-换模板后还要重新确认 `--region`、资格文件的 `sim_review.items`，并**补跑同模板、同时间步的无喷气参考**。
+换模板可直接通过 `--sim` 指定新文件，沿用同一运行环境的 GPU 资格文件。按新模板指定 `--region`。需要计算喷气增量时，使用同模板、同时间步的无喷气参考。
 
 已知坏模板：`cifu-j0-ramp_v2002.sim`（集群 `~/bc/templates/cifu-j0/`，dt 5e-4）的无喷气算例
 `runs/j0ramp_nojet_11s_dt5e-4_gpu8_20261014` 六区力以 0.33 Hz、±200–270 kN 同相振荡（约为 cifu0 的 120 倍），

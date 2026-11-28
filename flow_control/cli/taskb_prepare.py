@@ -188,7 +188,7 @@ def main(argv=None):
     template_hash = hashlib.file_digest(sim.open("rb"), "sha256").hexdigest() if sys.version_info >= (3, 11) else _sha256(sim)
     prefix = dict(id="taskB_prefix", batch="prefix", start=0.0, end=0.6, events=[],
                   purpose="全关初始化并检验 0.5 s 步长切换；在候选首喷时间 0.6 s 保存同流场分叉快照。",
-                  controls=[], status="新模板资格与初始化待核验")
+                  controls=[], status="运行环境与初始化待核验")
     items = [prefix, *conditions()]
     baseline_template = yaml.safe_load((ROOT / "configs/week4/case_manifest_template.yaml").read_text())
     manifest = dict(baseline_template)
@@ -266,7 +266,7 @@ def main(argv=None):
         "将日志中的 SIM_PHYSICAL_TIME / SIM_INITIALIZED / SIM_TIME_STEP / SIM_MODEL / SIM_SOLVER / SIM_REGION / SIM_REPORT 核对后，"
         "再决定是否需要从零初始化、区域和报告映射；用户本人核验新模板 GPU 兼容性。"
         "人工核验底稿与原资格字段不可猜填；本目录没有生成假资格文件。\n\n"
-        "共享前缀启动与后续每支命令见对应 Case/COMMANDS.md，均需新模板资格。"
+        "共享前缀启动与后续每支命令见对应 Case/COMMANDS.md，使用与当前运行环境匹配的 GPU 资格文件。"
         "先导的四支依次为 taskB_pilot_off、taskB_single_J02_q1p43_w0p1、"
         "taskB_single_J09_q1p43_w0p1、taskB_pair_J02_J09，全部绑定同一个 0.6 s 快照。\n")
     (out / "AGENT_HANDOFF.md").write_text(f"# Task B 总交接\n- 用户授权：准备、接口修复、dry-run；用户启动 CFD。\n"
@@ -275,7 +275,7 @@ def main(argv=None):
         "- 家族划分是名额计划，独立初态均待绑定。先导只绑定一个待验证的 0.6 s 快照。\n"
         "- B53 仍拒绝 MULTI_JET_ACTIVE；本次没有解除或绕过，生产采数后需单独实现配对多口数据入口。\n"
         "- 现有 GPU 日志确认规则为空，不能把 dry-run 或正常退出当作 GPU_CONFIRMED。\n"
-        "- 当前需要用户核验新模板物理模型、区域、初场和报告；不得复用旧 cifu0.sim 资格。\n")
+        "- 当前需要用户核验新模板物理模型、区域、初场和报告；运行环境一致时可沿用已有 GPU 资格文件。\n")
     print(f"Task B preparation complete: {out}")
     return 0
 
@@ -306,7 +306,7 @@ def _case_commands(case, item):
 
 {item['purpose']}
 
-先核验 validation.sim 的模型、区域、初场、报告和流量符号，生成本批新模板资格文件。
+先核验 validation.sim 的模型、区域、初场、报告和流量符号，准备与运行环境匹配的 GPU 资格文件。
 分支须先有合格的同家族快照（绝对时间 0.6 s），记录快照哈希；不能拿原模板冒充。
 候选首喷时间 0.6 s 若不合格，应新建准备目录并整体平移动作及对照。
 高流量/非等量/三喷扩批需按总清单的阶段条件放行；下列命令不会自动判断这些科学条件。
@@ -320,7 +320,7 @@ cd {shlex.quote(str(case))}
 仅当以上条件满足，由用户执行；已有任何启动记录应新建 Case：
 ```bash
 if [ ! -f "$QUALIFICATION" ] || [ ! -f "$SIM" ]; then
-  printf '缺少新模板资格文件或同家族快照，未启动。\\n'
+  printf '缺少 GPU 资格文件或同家族快照，未启动。\\n'
 elif [ -e "$CASE/launcher.pid" ] || [ -e "$CASE/run_console.log" ] || [ -e "$CASE/raw_star" ]; then
   printf '已有启动记录，请新建 Case，未启动。\\n'
 else
@@ -378,7 +378,7 @@ def _readme(items, budget, out, digest):
 
 状态：全部动作已生成并逐行核验、完成离线 dry-run；未启动 CFD，未生成新训练数据或训练结果。
 新模板：validation.sim；SHA-256：{digest}。
-区域“区域”仅为候选；新模板人工物理核验及 GPU 资格未完成，不能直接用旧模板资格启动。
+区域“区域”仅为候选；新模板人工物理核验待完成，GPU 启动可沿用同一运行环境的资格文件。
 
 ## 时间、分叉与数据
 

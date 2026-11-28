@@ -79,6 +79,7 @@ def validate_raw(case, expected_rows, expected_end, *, hash_snapshot=True):
                   gpu_failure_code=state.get("failure_code"))
     if hash_snapshot:
         result["snapshot_sha256"] = _sha256(snapshot)
+        result["input_sim_sha256"] = state.get("inputs", {}).get("sim_sha256")
     return result
 
 
@@ -292,7 +293,7 @@ def main(argv=None):
                 "--checkpoint-interval", "0.1",
                 "--manifest-template", str(batch / "taskB_manifest_template.yaml")]
             dump(case / "taskB_snapshot_lineage.json", dict(parent_prefix=str(prefix), snapshot_sha256=digest,
-                 root_template_sha256=json.loads((qualification).read_text())["sim_review"]["sim_sha256"],
+                 root_template_sha256=evidence["input_sim_sha256"],
                  absolute_time_s=0.6, family="taskB_current_initial_trajectory"))
             import shlex
             context = (case / "command_context.env").read_text()

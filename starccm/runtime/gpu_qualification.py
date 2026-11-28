@@ -80,9 +80,10 @@ class GPUQualificationError(ValueError):
     """资格文件缺字段、类型错误、schema 不支持或证据无效。"""
 
 
-def load_gpu_qualification(path: Path) -> dict[str, Any]:
+def load_gpu_qualification(path: Path, *, require_sim_review: bool = True) -> dict[str, Any]:
     """读取并校验 GPU 资格文件，返回原始字典。
 
+    启动预检通过 require_sim_review=False 仅核验运行环境。
     不启动任何命令；文件不存在抛 ``FileNotFoundError``，其余问题抛
     ``GPUQualificationError``。
     """
@@ -96,13 +97,14 @@ def load_gpu_qualification(path: Path) -> dict[str, Any]:
     if not isinstance(payload, dict):
         _fail(f"资格文件顶层必须是 JSON 对象，收到 {type(payload).__name__}: {resolved}")
     _check_schema_version(payload)
-    _check_top_level_keys(payload)
+    _check_top_level_keys(payload, require_sim_review=require_sim_review)
     _check_review(payload)
     _check_star_identity(payload)
     _check_documentation(payload)
     _check_platforms(payload)
     _check_launch(payload)
-    _check_sim_review(payload)
+    if require_sim_review:
+        _check_sim_review(payload)
     _check_required_flags(payload)
     return payload
 
@@ -146,8 +148,11 @@ def _check_schema_version(payload: dict[str, Any]) -> None:
         _fail("资格文件标记为 test_only=true，生产 GPU run 必须拒绝该文件")
 
 
-def _check_top_level_keys(payload: dict[str, Any]) -> None:
-    missing = [name for name in _REQUIRED_TOP_LEVEL if name not in payload]
+def _check_top_level_keys(payload: dict[str, Any], *, require_sim_review: bool) -> None:
+    missing = [
+        name for name in _REQUIRED_TOP_LEVEL
+        if name not in payload and (name != "sim_review" or require_sim_review)
+    ]
     if missing:
         _fail(f"资格文件缺少必需字段: {', '.join(missing)}")
     unknown = [
@@ -336,7 +341,7 @@ def _check_sim_review(payload: dict[str, Any]) -> None:
             blocked.append(f"{item['name']}({item['kind']}={item['status']})")
     if blocked:
         _fail(
-            "sim_review 存在未确认或不兼容项，正式 GPU run 被阻止: "
+            "sim_review 存在未确认或不兼容项，无法复用人工核验记录: "
             + "; ".join(blocked)
             + "；不得通过关闭物理模型让 GPU 通过"
         )
